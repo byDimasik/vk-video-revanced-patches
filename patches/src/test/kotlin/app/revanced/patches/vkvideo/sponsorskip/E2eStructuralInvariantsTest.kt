@@ -1,5 +1,6 @@
 package app.revanced.patches.vkvideo.sponsorskip
 
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -115,10 +116,15 @@ class E2eStructuralInvariantsTest {
     @Test
     fun `the off-page path hides the chip and hide() actually goes GONE`() {
         val show = show()
-        assertTrue(show.contains(":off_page"), "the off-page landing pad is gone")
-        val pad = show.substringAfter(":off_page")
+        // The first `:off_page` in the body is the branch OPERAND, so indexOf()/
+        // substringAfter() would still pass if the label were moved below hide()
+        // and an off-page result fell through into the render code.
+        assertTrue(show.contains("if-eqz v1, :off_page"), "show no longer branches off-page")
+        val labels = Regex("(?m)^\\s*:off_page\\s*$").findAll(show).toList()
+        assertEquals(1, labels.size, "expected exactly one standalone :off_page label")
+        val pad = show.substring(labels.single().range.last + 1).trimStart()
         assertTrue(
-            pad.contains(smali("$SKIP_BUTTON_CLASS;->hide($SKIP_STATE_CLASS;)V")),
+            pad.startsWith(smali("invoke-static {p0}, $SKIP_BUTTON_CLASS;->hide($SKIP_STATE_CLASS;)V")),
             "the off-page pad does not hide the chip",
         )
         val hide = hide()
@@ -140,10 +146,19 @@ class E2eStructuralInvariantsTest {
     @Test
     fun `redraw re-shows with the last stored index, not segments zero`() {
         val redraw = redraw()
-        assertTrue(redraw.contains(smali("->lastIndex:I")), "redraw no longer reads the last shown index")
+        // `->lastIndex:I` alone also matches an iput, which would overwrite the
+        // remembered index with the visibility result instead of reading it.
+        val read = smali("iget v1, p0, $SKIP_STATE_CLASS->lastIndex:I")
+        val call = smali("invoke-static {p0, v1}, $SKIP_BUTTON_CLASS;->show($SKIP_STATE_CLASS;I)V")
+        assertTrue(redraw.contains("getVisibility()I"), "redraw no longer inspects the chip's visibility")
+        assertTrue(redraw.contains(read), "redraw no longer reads lastIndex into v1 (iget)")
+        assertTrue(redraw.contains(call), "redraw does not re-show the chip at an index")
+        val readAt = redraw.indexOf(read)
+        val callAt = redraw.indexOf(call)
+        assertTrue(callAt > readAt, "show() is not called after the lastIndex read")
         assertTrue(
-            redraw.contains(smali("invoke-static {p0, v1}, $SKIP_BUTTON_CLASS;->show($SKIP_STATE_CLASS;I)V")),
-            "redraw does not re-show the chip at an index",
+            redraw.substring(readAt + read.length, callAt).isBlank(),
+            "v1 is overwritten between the lastIndex read and the show() call",
         )
         // The index redraw passes must be the one show() stored.
         val show = show()
@@ -158,6 +173,20 @@ class E2eStructuralInvariantsTest {
         // lo = max(segment start, band start); hi = min(segment end, band end).
         assertTrue(colour.contains("# lo = max(segment start, band start)"), "the overlap lo derivation is gone")
         assertTrue(colour.contains("# hi = min(segment end, band end)"), "the overlap hi derivation is gone")
+        // The instruction sequences, not the comments: flipping either `if-gtz`
+        // to `if-ltz` computes min/max respectively and would otherwise still pass.
+        assertTrue(
+            Regex(
+                """cmpl-float v14, v11, v7\s+if-gtz v14, :lo_band\s+move v14, v7\s+goto :lo\s+:lo_band\s+move v14, v11""",
+            ).containsMatchIn(colour),
+            "the lower overlap bound is no longer max(segment start, band start)",
+        )
+        assertTrue(
+            Regex(
+                """cmpl-float v5, v13, v8\s+if-gtz v5, :hi_seg\s+move v5, v13\s+goto :hi\s+:hi_seg\s+move v5, v8""",
+            ).containsMatchIn(colour),
+            "the upper overlap bound is no longer min(segment end, band end)",
+        )
         assertTrue(colour.contains("sub-float v5, v5, v14"), "the overlap width is no longer computed")
         // The widest overlap wins: a greater width overwrites the best index.
         assertTrue(
