@@ -138,7 +138,7 @@ internal val requiredMethods = mapOf(
         "reload:1", "rememberVideo:2", "videoOf:1", "postVideo:2", "rememberBar:1", "findBar:2", "revive:0", "onMain:0", "mainHandler:0", "postMain:1", "trace:2", "log:1", "logInt:2",
     ),
     SKIP_MAIN_CLASS to listOf("<init>:5", "run:0"),
-    SKIP_BUTTON_CLASS to listOf("show:2", "hide:1", "dp:2", "minWidth:2", "place:1", "textColor:0", "anchorOf:1", "follow:1", "onPage:1", "dbg:4"),
+    SKIP_BUTTON_CLASS to listOf("show:2", "hide:1", "dp:2", "minWidth:2", "place:1", "textColor:0", "anchorOf:1", "follow:1", "onPage:1", "owns:1", "indexAt:1", "dbg:4"),
     SKIP_CLICK_CLASS to listOf("<init>:2", "onClick:1"),
     SKIP_LAYOUT_CLASS to listOf("<init>:1", "onLayoutChange:9", "watch:4"),
     PLAYED_SECTIONS_CLASS to listOf("<init>:4", "draw:1", "num:2", "setAlpha:1", "setColorFilter:1", "getOpacity:0", "onBoundsChange:1"),
@@ -912,6 +912,7 @@ private fun skipEngineSmali(): String = """
     .field private static final MAIN:Landroid/os/Handler;
     .field private static volatile LAST_VIEW:Landroid/view/View;
     .field private static ACTIVE:$SKIP_STATE_CLASS;
+    .field private static LAST_OWNER:$SKIP_STATE_CLASS;
 
     .method static constructor <clinit>()V
         .registers 2
@@ -1280,6 +1281,7 @@ private fun skipEngineSmali(): String = """
         if-eqz v0, :rebuild
         iput-object p1, v0, $SKIP_STATE_CLASS->attachView:Landroid/view/View;
         iput-object p1, v0, $SKIP_STATE_CLASS->view:Landroid/view/View;
+        sput-object v0, $SKIP_ENGINE_CLASS->LAST_OWNER:$SKIP_STATE_CLASS;
         # The attach event is the fold trigger: re-parent and re-measure right here,
         # not on the next 250ms tick, so a mini hand-off cannot lose the race to the
         # stale surface the previous tick remembered.
@@ -1311,6 +1313,16 @@ private fun skipEngineSmali(): String = """
         move-result-object v0
         if-eqz v0, :return
         invoke-static {p0, v0}, $SKIP_ENGINE_CLASS;->onVideoChanged(Lp73/a;Lcom/vk/dto/common/VideoFile;)V
+        # The rebuilt state has to learn this attach view too, or it could never own the
+        # surface and the chip would stay parked after a lock/unlock resume (#99).
+        invoke-static {p0}, $SKIP_ENGINE_CLASS;->stateOf(Lp73/a;)$SKIP_STATE_CLASS;
+        move-result-object v0
+        if-eqz v0, :rebuild_post
+        iput-object p1, v0, $SKIP_STATE_CLASS->attachView:Landroid/view/View;
+        iput-object p1, v0, $SKIP_STATE_CLASS->view:Landroid/view/View;
+        sput-object v0, $SKIP_ENGINE_CLASS->LAST_OWNER:$SKIP_STATE_CLASS;
+
+        :rebuild_post
         new-instance v1, $SKIP_MAIN_CLASS;
         const/4 v2, 0x4
         const/4 v3, 0x0
@@ -1332,16 +1344,18 @@ private fun skipEngineSmali(): String = """
 
         if-eqz p0, :return
         iget-object v0, p0, $SKIP_STATE_CLASS->button:Landroid/widget/TextView;
-        if-eqz v0, :return
-        invoke-virtual {v0}, Landroid/view/View;->getVisibility()I
+        # Re-derive the label from the PLAYER's current position, not from lastIndex: a
+        # resume (lock/unlock) rebuilds the state with lastIndex 0 and the first segment
+        # text would flash until the next tick repositioned it (#99).
+        invoke-static {p0}, $SKIP_BUTTON_CLASS;->indexAt($SKIP_STATE_CLASS;)I
         move-result v1
-        if-nez v1, :place
+        if-ltz v1, :index
         iget v1, p0, $SKIP_STATE_CLASS->lastIndex:I
-        invoke-static {p0, v1}, $SKIP_BUTTON_CLASS;->show($SKIP_STATE_CLASS;I)V
-        return-void
 
-        :place
-        invoke-static {p0}, $SKIP_BUTTON_CLASS;->place($SKIP_STATE_CLASS;)V
+        :index
+        # show() also re-parents: a surface that moved to another window (fullscreen
+        # dialog) leaves a visible button on the old content view, dead to touch (#99).
+        invoke-static {p0, v1}, $SKIP_BUTTON_CLASS;->show($SKIP_STATE_CLASS;I)V
 
         :return
         return-void
@@ -1848,6 +1862,14 @@ private fun skipEngineSmali(): String = """
         goto :repost
 
         :live
+        # Exactly one state renders a surface: the one the surface was actually attached
+        # to. A hook burst (rotation, lock/unlock rebuild, preload hand-off) leaves
+        # several state builds pointing at the same attached view through the global
+        # LAST_VIEW fallback; without this gate each draws its own chip from its own
+        # frozen controller, and the stale one's text wins the z-order (#99).
+        invoke-static {v14}, $SKIP_BUTTON_CLASS;->owns($SKIP_STATE_CLASS;)Z
+        move-result v2
+        if-nez v2, :hide
         invoke-static {}, $BEHAVIOR_STORE_CLASS;->isEnabled()Z
         move-result v2
         if-eqz v2, :hide
@@ -2054,7 +2076,12 @@ private fun skipEngineSmali(): String = """
         move-result-wide v4
         const-wide/16 v6, -0x1
         cmp-long v8, v4, v6
-        if-eqz v8, :return                # no position yet: leave the segment armed
+        if-nez v8, :have_pos              # -1 is "not available yet": use the remembered one
+        iget-boolean v8, p0, $SKIP_STATE_CLASS->seenPos:Z
+        if-eqz v8, :return                # nothing usable at all: leave the segment armed
+        iget-wide v4, p0, $SKIP_STATE_CLASS->lastPosMs:J
+
+        :have_pos
         iget-object v6, p0, $SKIP_STATE_CLASS->consumed:[Z
         aget-boolean v8, v6, p1
         if-nez v8, :return                # already consumed
@@ -3317,6 +3344,58 @@ private fun skipButtonSmali(): String = """
         return v3
     .end method
 
+    # The segment index enclosing the player's CURRENT position, or -1. Used by the
+    # resume redraw so the label is never rebuilt from a stale lastIndex (#99). Same
+    # 750ms tolerance as evaluate(); consumed segments are skipped.
+    .method public static indexAt($SKIP_STATE_CLASS;)I
+        .registers 14
+        .param p0, "state"
+
+        const/4 v0, -0x1
+        if-eqz p0, :none
+        iget-object v1, p0, $SKIP_STATE_CLASS->controller:Lp73/a;
+        if-eqz v1, :none
+        invoke-interface {v1}, Lp73/a;->getPosition()J
+        move-result-wide v2
+        const-wide/16 v4, -0x1
+        cmp-long v6, v2, v4
+        if-nez v6, :have
+        iget-boolean v6, p0, $SKIP_STATE_CLASS->seenPos:Z
+        if-eqz v6, :none
+        iget-wide v2, p0, $SKIP_STATE_CLASS->lastPosMs:J
+
+        :have
+        iget-object v4, p0, $SKIP_STATE_CLASS->segments:$SEGMENT_ARRAY
+        iget-object v5, p0, $SKIP_STATE_CLASS->consumed:[Z
+        array-length v6, v4
+        const/4 v7, 0x0
+
+        :scan
+        if-ge v7, v6, :none
+        aget-boolean v8, v5, v7
+        if-nez v8, :next
+        aget-object v9, v4, v7
+        iget-wide v10, v9, $SEGMENT_CLASS->startMs:J
+        const-wide/16 v12, 0x2ee
+        add-long v12, v2, v12
+        cmp-long v8, v12, v10
+        if-ltz v8, :next
+        iget-wide v10, v9, $SEGMENT_CLASS->endMs:J
+        const-wide/16 v12, 0x2ee
+        sub-long v12, v2, v12
+        cmp-long v8, v12, v10
+        if-lez v8, :next
+        move v0, v7
+        return v0
+
+        :next
+        add-int/lit8 v7, v7, 0x1
+        goto :scan
+
+        :none
+        return v0
+    .end method
+
     .method public static show($SKIP_STATE_CLASS;I)V
         .registers 14
         .param p0, "state"
@@ -3398,6 +3477,12 @@ private fun skipButtonSmali(): String = """
         const/4 v8, 0x0
         invoke-virtual {v4, v6, v8, v6, v7}, Landroid/widget/FrameLayout${'$'}LayoutParams;->setMargins(IIII)V
         invoke-virtual {v5, v2, v4}, Landroid/view/ViewGroup;->addView(Landroid/view/View;Landroid/view/ViewGroup${'$'}LayoutParams;)V
+        # The player container may carry elevation and sit above the content view; the
+        # elevated sibling would swallow every tap on a chip that draws below it. Lift
+        # the chip over the whole subtree for both draw and hit-testing (#99).
+        invoke-virtual {v2}, Landroid/view/View;->bringToFront()V
+        const/high16 v6, 0x447a0000
+        invoke-virtual {v2, v6}, Landroid/view/View;->setTranslationZ(F)V
 
         :update
         const/16 v4, 0xc
@@ -3649,7 +3734,13 @@ private fun skipButtonSmali(): String = """
         # button in ONE coordinate space (#92).
         invoke-static {v15}, $SKIP_BUTTON_CLASS;->anchorOf($SKIP_STATE_CLASS;)Landroid/view/View;
         move-result-object v2
-        if-eqz v2, :return
+        if-eqz v2, :have_anchor
+        # No live bar at this instant (mid-rotation relayout): fall back to the surface
+        # box instead of returning with the previous orientation's margins (#99).
+        if-eqz v1, :return
+        move-object v2, v1
+
+        :have_anchor
         invoke-static {v15, v1, v0, v2}, $SKIP_LAYOUT_CLASS;->watch($SKIP_STATE_CLASS;Landroid/view/View;Landroid/view/View;Landroid/view/View;)V
         invoke-virtual {v2}, Landroid/view/View;->getWidth()I
         move-result v8
@@ -4005,6 +4096,42 @@ private fun skipButtonSmali(): String = """
 
         :return
         return-void
+    .end method
+
+    # The state the current surface (state.view) was attached to is the only one allowed
+    # to render it (#99). Every state reaches a surface through viewOf(), whose last
+    # resort is the global LAST_VIEW, so attachment alone is not ownership: the state's
+    # OWN attachView must be the very view the tick resolved.
+    .method public static owns($SKIP_STATE_CLASS;)Z
+        .registers 4
+        .param p0, "state"
+
+        if-eqz p0, :deny
+        iget-object v0, p0, $SKIP_STATE_CLASS->attachView:Landroid/view/View;
+        if-eqz v0, :deny
+        invoke-virtual {v0}, Landroid/view/View;->isAttachedToWindow()Z
+        move-result v1
+        if-eqz v1, :deny
+        iget-object v1, p0, $SKIP_STATE_CLASS->view:Landroid/view/View;
+        if-ne v0, v1, :yield
+        goto :allow
+
+        # A newer state attached to this very view wins: a hook burst on another controller
+        # must hand the chip over instead of stacking a second one (#99).
+        :yield
+        sget-object v1, $SKIP_ENGINE_CLASS->LAST_OWNER:$SKIP_STATE_CLASS;
+        if-eqz v1, :allow
+        if-ne v1, p0, :allow
+        iget-object v1, v1, $SKIP_STATE_CLASS->attachView:Landroid/view/View;
+        if-ne v1, v0, :deny
+
+        :allow
+        const/4 v0, 0x1
+        return v0
+
+        :deny
+        const/4 v0, 0x0
+        return v0
     .end method
 
     .method private static sized(Landroid/view/View;)Landroid/view/View;

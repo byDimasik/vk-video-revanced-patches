@@ -290,10 +290,10 @@ class SponsorSkipPatchTest {
         val place = placeBody()
         val anchorAt = place.indexOf("->anchorOf(")
         assertTrue(anchorAt > 0, "place does not resolve an anchor")
-        assertTrue(
-            place.substringAfter("->anchorOf(").contains("if-eqz v2, :return"),
-            "a missing anchor falls through to a default corner instead of returning",
-        )
+        val anchorFollow = place.substringAfter("->anchorOf(")
+        assertTrue(anchorFollow.contains("if-eqz v2, :have_anchor"), "a missing anchor does not take the fallback")
+        assertTrue(anchorFollow.contains(":have_anchor"), "no anchor fallback label")
+        assertTrue(anchorFollow.contains("move-object v2, v1"), "the missing anchor does not fall back to the surface")
         assertTrue(!place.contains("getRootView"), "the window root is still used as a placement authority")
         val anchor = anchorBody()
         assertTrue(
@@ -880,11 +880,14 @@ class SponsorSkipPatchTest {
         val deadCompare = instructions[position + 3]
         assertEquals(Opcode.CMP_LONG, deadCompare.opcode)
         assertEquals(positionRegister, (deadCompare as ThreeRegisterInstruction).registerB, "the -1 compare reads another value")
-        val deadGuard = instructions[position + 4]
-        assertEquals(Opcode.IF_EQZ, deadGuard.opcode, "a missing position does not return (no position yet)")
-        // No position yet leaves the segment armed: the return must precede the aput.
-        val noPositionReturn = branchTarget(instructions, position + 4)
+        // A -1 position now falls back to the remembered one (#99); only an unusable
+        // position (no seenPos) returns early.
+        assertEquals(Opcode.IF_NEZ, instructions[position + 4].opcode, "the -1 compare does not branch to the fallback")
+        assertEquals(Opcode.IGET_BOOLEAN, instructions[position + 5].opcode, "the seen-position flag is not read")
+        assertEquals(Opcode.IF_EQZ, instructions[position + 6].opcode, "an unusable position does not return")
+        val noPositionReturn = branchTarget(instructions, position + 6)
         assertEquals(Opcode.RETURN_VOID, instructions[noPositionReturn].opcode, "the no-position arm does not return")
+        assertEquals(Opcode.IGET_WIDE, instructions[position + 7].opcode, "the remembered position is not used")
 
         val aput = instructions.indexOfFirst { it.opcode == Opcode.APUT_BOOLEAN }
         assertTrue(aput > position + 9, "the segment is consumed before the position is known")
@@ -894,19 +897,19 @@ class SponsorSkipPatchTest {
         }
         assertTrue(seekCall > aput, "the seek runs before the consume")
 
-        // after the -1 guard: the consumed guard, then the endMs compare
-        assertEquals(Opcode.IGET_OBJECT, instructions[position + 5].opcode, "the consumed array is not read")
-        assertEquals(Opcode.AGET_BOOLEAN, instructions[position + 6].opcode)
-        assertEquals(Opcode.IF_NEZ, instructions[position + 7].opcode, "an already consumed segment is not skipped")
-        val endCompare = instructions[position + 8]
+        // after the position fallback: the consumed guard, then the endMs compare
+        assertEquals(Opcode.IGET_OBJECT, instructions[position + 8].opcode, "the consumed array is not read")
+        assertEquals(Opcode.AGET_BOOLEAN, instructions[position + 9].opcode)
+        assertEquals(Opcode.IF_NEZ, instructions[position + 10].opcode, "an already consumed segment is not skipped")
+        val endCompare = instructions[position + 11]
         assertEquals(Opcode.CMP_LONG, endCompare.opcode, "the endMs compare does not follow the consumed guard")
         assertEquals(positionRegister, (endCompare as ThreeRegisterInstruction).registerB, "the end compare reads another value")
-        val endGuard = instructions[position + 9]
+        val endGuard = instructions[position + 12]
         assertEquals(Opcode.IF_LTZ, endGuard.opcode, "the live arm is not `if-ltz` (position before the end)")
 
         // The live arm jumps to the seek, and a position at/past the end falls through
         // into the same consume-and-hide tail the seek uses.
-        val seekTarget = branchTarget(instructions, position + 9)
+        val seekTarget = branchTarget(instructions, position + 12)
         val seek = instructions.withIndex().indexOfFirst { (index, instruction) ->
             index >= seekTarget && instruction.opcode == Opcode.INVOKE_INTERFACE &&
                 (instruction as ReferenceInstruction).reference.toString().endsWith(";->getDuration()J")
@@ -1150,10 +1153,9 @@ class SponsorSkipPatchTest {
     @Test
     fun `the attach event re-shows a visible button against the new surface`() {
         val redraw = engineBody("redraw", "$SKIP_STATE_CLASS").replace(";;", ";")
-        assertTrue(redraw.contains("getVisibility()I"), "redraw does not check visibility")
-        assertTrue(redraw.contains("->show("), "a visible button is not re-measured")
-        assertTrue(redraw.contains("->place("), "a hidden button is not repositioned")
-        assertTrue(redraw.contains("->lastIndex:I"), "the redraw loses the segment index")
+        assertTrue(redraw.contains("->indexAt("), "redraw does not re-derive the index from the position")
+        assertTrue(redraw.contains("->show("), "redraw does not re-parent and re-measure")
+        assertTrue(redraw.contains("->lastIndex:I"), "the redraw loses the segment index fallback")
         val show = showBody()
         assertTrue(show.contains("iput p1, p0, $SKIP_STATE_CLASS->lastIndex:I"), "show does not record the index")
     }
