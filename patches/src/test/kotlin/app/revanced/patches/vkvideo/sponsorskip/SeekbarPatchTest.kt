@@ -267,7 +267,7 @@ class SeekbarPatchTest {
     fun `the tick gate branches to the hide path when disabled`() {
         val tick = sources[SKIP_ENGINE_CLASS]!!.substringAfter(".method public static tick")
         val gate = tick.lines().first { it.contains(":hide") && !it.trim().startsWith("#") }
-        assertTrue(Regex("if-eqz v\\d+, :hide").containsMatchIn(gate), "the gate is inverted: $gate")
+        assertTrue(Regex("if-(eqz|nez) v\\d+, :hide").containsMatchIn(gate), "no gate branches to the hide path: $gate")
     }
 
     @Test

@@ -1,0 +1,190 @@
+package app.revanced.patches.vkvideo.sponsorskip
+
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+/**
+ * Reference copy of the injected `SkipButton.owns` selection (#99). Several state
+ * builds can reach the same surface through the global LAST_VIEW fallback (rotation,
+ * lock/unlock rebuild, preload hand-off). Only the state the surface was actually
+ * attached to may render it, and a newer attach on the same view wins.
+ */
+private object Ownership {
+    data class View(val attached: Boolean, val id: Int)
+
+    data class State(var attachView: View?, var view: View?)
+
+    class World {
+        var lastOwner: State? = null
+
+        fun attach(state: State, view: View) {
+            state.attachView = view
+            state.view = view
+            lastOwner = state
+        }
+
+        fun owns(state: State): Boolean {
+            val attach = state.attachView ?: return false
+            if (!attach.attached) return false
+            if (attach !== state.view) return false
+            // Same view, but a newer owner attached it first in time → yield.
+            val owner = lastOwner ?: return true
+            if (owner === state) return true
+            if (owner.attachView === attach) return false
+            return true
+        }
+    }
+}
+
+class OwnershipTest {
+
+    private val surface = Ownership.View(attached = true, id = 1)
+
+    @Test
+    fun `a state with no attach (preload, hook burst) never owns the surface`() {
+        val world = Ownership.World()
+        val preload = Ownership.State(null, surface)
+        assertFalse(world.owns(preload))
+    }
+
+    @Test
+    fun `the state attached to the surface owns it`() {
+        val world = Ownership.World()
+        val live = Ownership.State(null, null)
+        world.attach(live, surface)
+        assertTrue(world.owns(live))
+    }
+
+    @Test
+    fun `a state resolving a surface it was not attached to does not own it`() {
+        val world = Ownership.World()
+        val stale = Ownership.State(null, null)
+        world.attach(stale, surface)
+        // The tick probe overwrote the view with a different surface (old orientation).
+        stale.view = Ownership.View(attached = true, id = 2)
+        assertFalse(world.owns(stale))
+    }
+
+    @Test
+    fun `a detached attach view does not own`() {
+        val world = Ownership.World()
+        val live = Ownership.State(null, null)
+        world.attach(live, surface)
+        val detached = Ownership.View(attached = false, id = 1)
+        live.attachView = detached
+        live.view = detached
+        assertFalse(world.owns(live))
+    }
+
+    @Test
+    fun `a newer attach on the same view takes ownership from the old state`() {
+        val world = Ownership.World()
+        val old = Ownership.State(null, null)
+        val fresh = Ownership.State(null, null)
+        world.attach(old, surface)
+        assertTrue(world.owns(old))
+        world.attach(fresh, surface)
+        assertTrue(world.owns(fresh))
+        assertFalse(world.owns(old), "the older state still claims the surface")
+    }
+
+    @Test
+    fun `a stopped owner hands ownership back to the older state`() {
+        val world = Ownership.World()
+        val old = Ownership.State(null, null)
+        val fresh = Ownership.State(null, null)
+        world.attach(old, surface)
+        world.attach(fresh, surface)
+        // stop() nulls attachView; the older state (same attached view) may render again.
+        fresh.attachView = null
+        assertTrue(world.owns(old))
+    }
+
+    @Test
+    fun `tick gates rendering on owns, before evaluate`() {
+        val engine = sponsorSkipSources()[SKIP_ENGINE_CLASS]!!
+        val tick = engine.substringAfter(".method public static tick").substringBefore(".end method")
+        assertTrue(tick.contains("->owns("), "tick does not consult ownership")
+        val gate = tick.indexOf("->owns(")
+        val after = tick.substring(gate)
+        assertTrue(Regex("""if-nez v\d+, :\w+""").containsMatchIn(after), "a non-owner does not branch away")
+        assertTrue(tick.indexOf("->evaluate(") > gate, "evaluate runs before the ownership gate")
+    }
+
+    @Test
+    fun `show lifts the chip above elevated siblings and re-orders it last`() {
+        val button = sponsorSkipSources()[SKIP_BUTTON_CLASS]!!
+        val show = button.substringAfter(".method public static show").substringBefore(".end method")
+        val add = show.indexOf("->addView(")
+        assertTrue(add > 0)
+        val lift = show.substring(add)
+        assertTrue(lift.contains("->bringToFront()V"), "the chip is not brought to front")
+        assertTrue(lift.contains("->setTranslationZ(F)V"), "the chip does not out-rank sibling elevation")
+    }
+
+    @Test
+    fun `a resume redraw re-derives the label from the position`() {
+        val engine = sponsorSkipSources()[SKIP_ENGINE_CLASS]!!
+        val redraw = engine.substringAfter(".method public static redraw").substringBefore(".end method")
+        assertTrue(redraw.contains("->indexAt("), "redraw still trusts lastIndex")
+        assertTrue(redraw.contains("->show("), "redraw does not re-parent through show")
+        assertFalse(redraw.contains("->place("), "redraw only re-places and cannot re-parent")
+    }
+
+    @Test
+    fun `the click falls back to the remembered position`() {
+        val engine = sponsorSkipSources()[SKIP_ENGINE_CLASS]!!
+        val skip = engine.substringAfter(".method public static skip").substringBefore(".end method")
+        assertTrue(skip.contains("lastPosMs:J"), "skip has no position fallback")
+        // The old guard returned unconditionally on -1.
+        assertFalse(
+            Regex("""cmp-long v\d+, v\d+, v\d+\s+if-eqz v\d+, :return""").containsMatchIn(skip),
+            "skip still bails on a -1 position",
+        )
+    }
+
+    @Test
+    fun `place falls back to the surface when no bar is live`() {
+        val button = sponsorSkipSources()[SKIP_BUTTON_CLASS]!!
+        val place = button.substringAfter(".method public static place").substringBefore(".end method")
+        val anchor = place.indexOf("->anchorOf(")
+        assertTrue(anchor > 0)
+        assertTrue(place.substring(anchor).contains(":have_anchor"), "anchorOf null returns instead of falling back")
+    }
+
+    @Test
+    fun `the resume rebuild teaches the new state the attach view`() {
+        val engine = sponsorSkipSources()[SKIP_ENGINE_CLASS]!!
+        val attach = engine.substringAfter(".method public static onViewAttached").substringBefore(".end method")
+        val rebuild = attach.substringAfter(":rebuild")
+        assertTrue(rebuild.contains("->stateOf("), "the rebuilt state is not resolved")
+        assertTrue(rebuild.contains("attachView:Landroid/view/View;"), "the rebuilt state never learns the view")
+    }
+
+    @Test
+    fun `a hand-off hides the previous chip`() {
+        val engine = sponsorSkipSources()[SKIP_ENGINE_CLASS]!!
+        val put = engine.substringAfter(".method private static put").substringBefore(".end method")
+        assertTrue(put.contains("ACTIVE:$SKIP_STATE_CLASS"), "put does not read the previous active state")
+        assertTrue(put.contains("->hide("), "put leaves the previous chip standing")
+    }
+
+    @Test
+    fun `a stopped state hides its own chip`() {
+        val engine = sponsorSkipSources()[SKIP_ENGINE_CLASS]!!
+        val stop = engine.substringAfter(".method private static stop").substringBefore(".end method")
+        val hide = stop.indexOf("->hide(")
+        assertTrue(hide > 0, "stop does not hide the chip")
+        assertTrue(hide < stop.indexOf("->postMain("), "stop hides only in the deferred removal")
+    }
+
+    @Test
+    fun `a late redraw on a non-owner stays hidden`() {
+        val engine = sponsorSkipSources()[SKIP_ENGINE_CLASS]!!
+        val redraw = engine.substringAfter(".method public static redraw").substringBefore(".end method")
+        val own = redraw.indexOf("->owns(")
+        assertTrue(own > 0, "redraw does not consult ownership")
+        assertTrue(redraw.substring(own).contains("->hide("), "a non-owner redraw does not hide")
+    }
+}

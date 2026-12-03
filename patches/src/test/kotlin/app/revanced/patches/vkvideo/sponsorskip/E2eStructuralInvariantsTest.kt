@@ -146,19 +146,36 @@ class E2eStructuralInvariantsTest {
     @Test
     fun `redraw re-shows with the last stored index, not segments zero`() {
         val redraw = redraw()
-        // `->lastIndex:I` alone also matches an iput, which would overwrite the
-        // remembered index with the visibility result instead of reading it.
+        // #99: the label index may be re-derived from the player's live position
+        // (indexAt) with lastIndex as the fallback - that is STRICTER than reusing
+        // the stored index. What must never return is a constant segments[0]:
+        // v1 must be produced by indexAt's move-result or an iget of lastIndex,
+        // and show() must be called with that v1.
+        val derived = smali("invoke-static {p0}, $SKIP_BUTTON_CLASS;->indexAt($SKIP_STATE_CLASS;)I")
+        val moved = smali("move-result v1")
         val read = smali("iget v1, p0, $SKIP_STATE_CLASS->lastIndex:I")
         val call = smali("invoke-static {p0, v1}, $SKIP_BUTTON_CLASS;->show($SKIP_STATE_CLASS;I)V")
-        assertTrue(redraw.contains("getVisibility()I"), "redraw no longer inspects the chip's visibility")
-        assertTrue(redraw.contains(read), "redraw no longer reads lastIndex into v1 (iget)")
+        // #99: the visibility probe became an OWNERSHIP probe - a late redraw on a
+        // state that no longer owns the surface must hide, not resurrect its chip.
+        assertTrue(redraw.contains("->owns("), "redraw no longer probes surface ownership")
+        val ownerIdx = redraw.indexOf("->owns(")
+        val hideIdx = redraw.indexOf("hide(")
+        assertTrue(hideIdx > -1 && hideIdx < redraw.indexOf("indexAt"), "non-owner redraw no longer hides")
+        assertTrue(redraw.contains(derived), "redraw no longer re-derives the index from the live position")
+        assertTrue(redraw.contains(read), "redraw no longer falls back to lastIndex (iget)")
         assertTrue(redraw.contains(call), "redraw does not re-show the chip at an index")
-        val readAt = redraw.indexOf(read)
         val callAt = redraw.indexOf(call)
-        assertTrue(callAt > readAt, "show() is not called after the lastIndex read")
+        val derivedAt = redraw.indexOf(derived)
+        assertTrue(callAt > derivedAt, "show() is not called after the index derivation")
+        val between = redraw.substring(derivedAt, callAt)
+        assertTrue(between.contains(moved), "indexAt's result is not captured into v1")
         assertTrue(
-            redraw.substring(readAt + read.length, callAt).isBlank(),
-            "v1 is overwritten between the lastIndex read and the show() call",
+            between.contains(read),
+            "the lastIndex fallback read is gone from between derivation and show()",
+        )
+        assertTrue(
+            Regex("const/4 v1, 0x0").containsMatchIn(between).not(),
+            "redraw hard-codes segment 0 into v1",
         )
         // The index redraw passes must be the one show() stored.
         val show = show()
