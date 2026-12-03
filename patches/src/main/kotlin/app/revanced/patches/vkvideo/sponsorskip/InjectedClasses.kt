@@ -135,7 +135,7 @@ internal val requiredMethods = mapOf(
     SKIP_ENGINE_CLASS to listOf(
         "onVideoChanged:2", "onViewAttached:2", "onRelease:1", "tick:1", "onSeek:2", "skip:3",
         "rememberView:2", "viewOf:1", "redraw:1", "stateOf:1", "put:2", "clear:1", "stop:1", "active:0", "rearm:2",
-        "reload:1", "rememberVideo:2", "videoOf:1", "postVideo:2", "rememberBar:1", "findBar:2", "revive:0", "onMain:0", "mainHandler:0", "postMain:1", "trace:2", "log:1", "logInt:2",
+        "reload:1", "rememberVideo:2", "videoOf:1", "truthVideo:2", "postVideo:2", "rememberBar:1", "findBar:2", "revive:0", "onMain:0", "mainHandler:0", "postMain:1", "trace:2", "log:1", "logInt:2",
         "pairAlive:2", "videoAlive:2", "attachedTo:1", "stale:2",
     ),
     SKIP_MAIN_CLASS to listOf("<init>:5", "run:0"),
@@ -1198,10 +1198,9 @@ private fun skipEngineSmali(): String = """
         return-void
 
         :on_main
-        # The field the hand-off just wrote is the truth. The hook and revive can carry
-        # a video one generation behind, and rebuilding from it resurrects the previous
-        # video's segments on the new one (#103).
-        invoke-static {v0}, $SKIP_ENGINE_CLASS;->videoOf(Lp73/a;)Lcom/vk/dto/common/VideoFile;
+        # The field the hand-off just wrote is the truth: the hook runs after that write.
+        # The hand-off argument is only the fallback for a field nulled in between (#103).
+        invoke-static {v0, v1}, $SKIP_ENGINE_CLASS;->truthVideo(Lp73/a;Lcom/vk/dto/common/VideoFile;)Lcom/vk/dto/common/VideoFile;
         move-result-object v1
         if-eqz v1, :v1null
         invoke-static {}, $BEHAVIOR_STORE_CLASS;->isEnabled()Z
@@ -1556,6 +1555,21 @@ private fun skipEngineSmali(): String = """
         :null
         const/4 v1, 0x0
         return-object v1
+    .end method
+
+    # The video the main-thread rebuild must use: the controller field (the hand-off writes
+    # it before the hook runs), falling back to the hand-off argument when the field reads
+    # null — a release racing the posted run must not clear a video we were handed (#103).
+    .method private static truthVideo(Lp73/a;Lcom/vk/dto/common/VideoFile;)Lcom/vk/dto/common/VideoFile;
+        .registers 3
+
+        invoke-static {p0}, $SKIP_ENGINE_CLASS;->videoOf(Lp73/a;)Lcom/vk/dto/common/VideoFile;
+        move-result-object v0
+        if-nez v0, :return
+        return-object v0
+
+        :return
+        return-object p1
     .end method
 
     # Whether [video] is still the controller's live video. Identity, not equals():

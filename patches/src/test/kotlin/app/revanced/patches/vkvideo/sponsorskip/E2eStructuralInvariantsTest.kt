@@ -236,7 +236,10 @@ class E2eStructuralInvariantsTest {
         assertTrue(field > 0, "videoOf no longer consults the controller field")
         assertTrue(videoOf.indexOf("VIDEOS:") > field, "the map read was not demoted below the field")
         val onChanged = engine.substringAfter(".method public static onVideoChanged").substringBefore(".end method")
-        assertTrue(onChanged.contains("->videoOf("), "onVideoChanged trusts its argument instead of the field")
+        assertTrue(onChanged.contains("->truthVideo("), "onVideoChanged trusts its argument instead of the field")
+        val truth = engine.substringAfter(".method private static truthVideo").substringBefore(".end method")
+        assertTrue(truth.contains("->videoOf("), "the hand-off argument is preferred over the field")
+        assertTrue(truth.contains("return-object p1"), "a null field no longer falls back to the hand-off argument")
         val revive = engine.substringAfter(".method public static revive").substringBefore(".end method")
         assertTrue(revive.contains("->videoOf("), "revive rebuilds from the remembered entry")
     }

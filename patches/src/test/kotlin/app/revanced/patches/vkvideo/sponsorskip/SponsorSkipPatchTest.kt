@@ -183,11 +183,26 @@ class SponsorSkipPatchTest {
         val context = createBytecodeContext(*fixtures.toTypedArray())
         sponsorSkipPatch.execute(context)
 
-        assertHook(sponsorSkipVideoHandoffFingerprint.getMethod(context), "onVideoChanged", 3, 4)
+        assertHook(sponsorSkipVideoHandoffFingerprint.getMethod(context), "onVideoChanged", 3, 4, at = 1)
         assertHook(sponsorSkipViewAttachedFingerprint.getMethod(context), "onViewAttached", 2, 3)
         assertHook(sponsorSkipViewSetupFingerprint.getMethod(context), "onViewAttached", 1, 2)
         assertHook(sponsorSkipHolderFingerprint.getMethod(context), "onViewAttached", 3, 4)
         assertHook(sponsorSkipReleaseFingerprint.getMethod(context), "onRelease", 2, null)
+    }
+
+    @Test
+    fun `the video hook runs after the host writes the controller field`() {
+        val context = createBytecodeContext(*fixtures.toTypedArray())
+        sponsorSkipPatch.execute(context)
+        val instructions = sponsorSkipVideoHandoffFingerprint.getMethod(context).instr()
+        val write = instructions[0]
+        assertEquals(Opcode.IPUT_OBJECT, write.opcode, "the host field write is no longer first")
+        assertTrue(
+            (write as ReferenceInstruction).reference.toString().endsWith("->C:Lcom/vk/dto/common/VideoFile;"),
+            "the first instruction does not write the controller video field",
+        )
+        val hookRef = (instructions[1] as ReferenceInstruction).reference.toString()
+        assertTrue(hookRef.contains("->onVideoChanged("), "the hook is not right after the field write")
     }
 
     @Test
@@ -1241,8 +1256,9 @@ class SponsorSkipPatchTest {
         target: String,
         receiver: Int,
         argument: Int?,
+        at: Int = 0,
     ) {
-        val instruction = method.instr()[0] as ReferenceInstruction
+        val instruction = method.instr()[at] as ReferenceInstruction
         assertEquals(Opcode.INVOKE_STATIC, instruction.opcode)
         val reference = instruction.reference as MethodReference
         assertEquals(SKIP_ENGINE_CLASS, reference.definingClass)
@@ -1264,7 +1280,7 @@ class SponsorSkipPatchTest {
 
     /** The three entry hooks, each with its posted op and the first token of its body. */
     private val guardedEntries = listOf(
-        GuardedEntry("onVideoChanged", "Lp73/a;Lcom/vk/dto/common/VideoFile;", 0, "->isEnabled()Z", 2),
+        GuardedEntry("onVideoChanged", "Lp73/a;Lcom/vk/dto/common/VideoFile;", 0, "->truthVideo(", 2),
         GuardedEntry("onRelease", "Lp73/a;", 1, "clear(Lp73/a;)V", 1),
         GuardedEntry("onSeek", "Ljava/lang/Object;J", 2, "MAP:", 2),
     )
