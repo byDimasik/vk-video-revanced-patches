@@ -1301,7 +1301,12 @@ private fun skipEngineSmali(): String = """
         move-object v14, v2
         const/4 v15, 0x0
         invoke-direct/range {v10 .. v15}, $SKIP_STATE_CLASS;-><init>(Lp73/a;$SEGMENT_ARRAY[ZLandroid/os/Handler;Ljava/lang/Runnable;)V
-        move-object/from16 v9, p1
+        # The state must remember the very instance the field holds: the identity check
+        # compares against that field, and the hook argument can be a different instance
+        # of the same video (#103). Re-read at the write site because v1/v9 are consumed
+        # as a long pair by the classify range invoke.
+        invoke-static {v0}, $SKIP_ENGINE_CLASS;->videoOf(Lp73/a;)Lcom/vk/dto/common/VideoFile;
+        move-result-object v9
         iput-object v9, v10, $SKIP_STATE_CLASS->video:Lcom/vk/dto/common/VideoFile;
         invoke-static {v0, v9}, $SKIP_ENGINE_CLASS;->rememberVideo(Lp73/a;Lcom/vk/dto/common/VideoFile;)V
         invoke-static {}, Landroid/os/SystemClock;->elapsedRealtime()J
@@ -1815,17 +1820,23 @@ private fun skipEngineSmali(): String = """
         .param p0, "state"
 
         move-object/from16 v14, p0
+        const-string v10, "tick"
+        invoke-static {v10}, $SKIP_ENGINE_CLASS;->log(Ljava/lang/String;)V
         if-eqz v14, :return
         iget-object v0, v14, $SKIP_STATE_CLASS->controller:Lp73/a;
         if-eqz v0, :return
         check-cast v0, Lcom/vk/libvideo/autoplay/VideoAutoPlay;
         # One state belongs to one video identity. When the controller has moved on
-        # (channel switch, preload hand-off) this state's segments are a lie and its
-        # chip must go — nothing else would ever stop it (#103).
+        # (channel switch, preload hand-off, a fresh VideoFile instance for the same
+        # video), this state's segments can be a lie: rebuild from the controller's
+        # own field instead of rendering them (#103). The rebuild's put() hides and
+        # stops this state.
         invoke-static {v14, v0}, $SKIP_ENGINE_CLASS;->videoAlive($SKIP_STATE_CLASS;Lp73/a;)Z
         move-result v2
         if-eqz v2, :same_video
-        invoke-static {v14, v0}, $SKIP_ENGINE_CLASS;->stale($SKIP_STATE_CLASS;Lp73/a;)V
+        invoke-static {v0}, $SKIP_ENGINE_CLASS;->videoOf(Lp73/a;)Lcom/vk/dto/common/VideoFile;
+        move-result-object v2
+        invoke-static {v0, v2}, $SKIP_ENGINE_CLASS;->onVideoChanged(Lp73/a;Lcom/vk/dto/common/VideoFile;)V
         return-void
 
         :same_video
@@ -2034,15 +2045,22 @@ private fun skipEngineSmali(): String = """
         iput-boolean v2, v14, $SKIP_STATE_CLASS->frozen:Z
 
         :pos_done
+        const-string v6, "v5"
+        invoke-static {v6, v5}, $SKIP_ENGINE_CLASS;->logInt(Ljava/lang/String;I)V
+        const-string v6, "v3"
+        long-to-int v7, v3
+        invoke-static {v6, v7}, $SKIP_ENGINE_CLASS;->logInt(Ljava/lang/String;I)V
         # A usable position outranks the surface probe: the player can hand the
         # weakref out later than it starts ticking, and a null weakref with a live
         # timeline is a live player, not a dead one.
-        if-eqz v5, :live_pos
+        if-nez v5, :live_pos
         # No live position in this state yet: hide beats rendering from timeline zero,
         # which is the first segment on a resume even when the player is at 0:40 (#103).
         iget v2, v14, $SKIP_STATE_CLASS->chipTicks:I
         add-int/lit8 v2, v2, 0x1
         iput v2, v14, $SKIP_STATE_CLASS->chipTicks:I
+        const-string v6, "chip"
+        invoke-static {v6, v2}, $SKIP_ENGINE_CLASS;->logInt(Ljava/lang/String;I)V
         new-instance v6, Ljava/lang/StringBuilder;
         const-string v7, "dead pos="
         invoke-direct {v6, v7}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
@@ -2055,8 +2073,8 @@ private fun skipEngineSmali(): String = """
         # Six ticks without any live position: an unattached state can no longer render,
         # kill it so its stale segments cannot come back. An attached one keeps waiting —
         # the next attach/position may still land on it (#103).
-        const/4 v6, 0x6
-        if-ge v2, v6, :repost
+        const/16 v6, 0x14
+        if-lt v2, v6, :repost
         invoke-static {v0}, $SKIP_ENGINE_CLASS;->attachedTo(Lp73/a;)Z
         move-result v2
         if-eqz v2, :repost
@@ -2071,6 +2089,10 @@ private fun skipEngineSmali(): String = """
 
         :live
         invoke-static {v14}, $SKIP_ENGINE_CLASS;->dbgState($SKIP_STATE_CLASS;)V
+        invoke-static {v14}, $SKIP_BUTTON_CLASS;->onPage($SKIP_STATE_CLASS;)Z
+        move-result v2
+        const-string v6, "page"
+        invoke-static {v6, v2}, $SKIP_ENGINE_CLASS;->logInt(Ljava/lang/String;I)V
         # Exactly one state renders a surface: the one the surface was actually attached
         # to. A hook burst (rotation, lock/unlock rebuild, preload hand-off) leaves
         # several state builds pointing at the same attached view through the global
@@ -2101,6 +2123,8 @@ private fun skipEngineSmali(): String = """
         invoke-static {v14}, $SKIP_BUTTON_CLASS;->hide($SKIP_STATE_CLASS;)V
 
         :repost
+        const-string v10, "repost"
+        invoke-static {v10}, $SKIP_ENGINE_CLASS;->log(Ljava/lang/String;)V
         invoke-static {v14}, $SKIP_BUTTON_CLASS;->follow($SKIP_STATE_CLASS;)V
         iget-object v0, v14, $SKIP_STATE_CLASS->handler:Landroid/os/Handler;
         if-eqz v0, :return

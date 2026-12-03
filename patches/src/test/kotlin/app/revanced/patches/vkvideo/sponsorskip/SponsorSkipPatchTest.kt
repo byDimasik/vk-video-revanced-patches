@@ -56,15 +56,14 @@ class SponsorSkipPatchTest {
                 (it as ReferenceInstruction).reference.toString().endsWith("->video:Lcom/vk/dto/common/VideoFile;")
         }
         assertTrue(write >= 0, "the state does not keep the video")
-        // v1 is the enabled flag by then, so the field must take the parameter copy.
+        // #103: the state must carry the FIELD instance (the identity the tick compares
+        // against), not the hook argument, so the write sources a fresh videoOf result.
         val source = (hook[write] as TwoRegisterInstruction).registerA
+        assertEquals(Opcode.MOVE_RESULT_OBJECT, hook[write - 1].opcode, "the video write does not follow a call result")
+        assertEquals(source, (hook[write - 1] as OneRegisterInstruction).registerA, "the write uses another register")
         assertTrue(
-            hook.take(write).any {
-                it.opcode == Opcode.MOVE_OBJECT_FROM16 &&
-                    (it as TwoRegisterInstruction).registerA == source &&
-                    (it as TwoRegisterInstruction).registerB == 15
-            },
-            "the video field is not written from the parameter",
+            (hook[write - 2] as ReferenceInstruction).reference.toString().contains("->videoOf("),
+            "the video write is not sourced from videoOf",
         )
         // The remembered-video call has to take the same copy, not the enabled flag.
         val remember = hook.indexOfFirst {
@@ -977,10 +976,10 @@ class SponsorSkipPatchTest {
         }
         assertTrue(dead > chipRead, "the no-live-position arm no longer hides")
         val guard = tick.indexOfFirst {
-            it.opcode == Opcode.CONST_4 && (it as NarrowLiteralInstruction).narrowLiteral == 6
+            it.opcode == Opcode.CONST_16 && (it as NarrowLiteralInstruction).narrowLiteral == 20
         }
         assertTrue(guard > dead, "the dead threshold is not loaded after the hide")
-        assertEquals(Opcode.IF_GE, tick[guard + 1].opcode, "sub-threshold counts do not stay live")
+        assertEquals(Opcode.IF_LT, tick[guard + 1].opcode, "sub-threshold counts do not stay live")
         val live = branchTarget(tick, guard + 1)
         val attachedGuard = tick.indexOfFirst {
             it.opcode == Opcode.INVOKE_STATIC &&

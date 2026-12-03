@@ -184,9 +184,9 @@ class E2eStructuralInvariantsTest {
     @Test
     fun `tick renders only after a live position exists`() {
         val tick = tick()
-        val gate = tick.indexOf(smali("chipTicks:I"))
+        val gate = tick.indexOf(smali("if-nez v5, :live_pos"))
         val live = Regex("(?m)^\\s*:live_pos\\s*$").find(tick)!!.range.first
-        assertTrue(gate > 0 && live > gate, "the live-position gate is gone")
+        assertTrue(gate > 0 && live > gate, "the live-position gate is gone or inverted")
         // The no-position path must hide, not fall through into evaluate.
         val dead = tick.substring(gate, live)
         assertTrue(dead.contains(smali("$SKIP_BUTTON_CLASS;->hide(")), "the no-position pad does not hide the chip")
@@ -204,8 +204,11 @@ class E2eStructuralInvariantsTest {
         assertTrue(probe > 0, "tick no longer checks the video identity")
         val after = tick.substring(probe)
         assertTrue(Regex("""if-eqz v\d+, :\w+""").containsMatchIn(after), "a dead identity does not branch away")
-        assertTrue(after.contains("->stale("), "a dead identity is not dropped")
-        assertTrue(tick.indexOf("->evaluate(") > tick.indexOf("->stale("), "evaluate runs before the identity kill")
+        assertTrue(
+            after.contains("->onVideoChanged("),
+            "a dead identity is not rebuilt",
+        )
+        assertTrue(tick.indexOf("->evaluate(") > tick.indexOf("->onVideoChanged("), "evaluate runs before the identity rebuild")
     }
 
     @Test
@@ -218,7 +221,7 @@ class E2eStructuralInvariantsTest {
                 .containsMatchIn(tick),
             "chipTicks is no longer incremented",
         )
-        assertTrue(Regex("""const/4 v\d+, 0x6""").containsMatchIn(tick), "the dead-chip threshold is gone")
+        assertTrue(Regex("""const/16 v\d+, 0x14""").containsMatchIn(tick), "the dead-chip threshold is gone")
         val attached = tick.indexOf("->attachedTo(")
         assertTrue(attached > 0, "an attached state no longer gets an exemption")
         val kill = tick.indexOf("->stale(", attached)
