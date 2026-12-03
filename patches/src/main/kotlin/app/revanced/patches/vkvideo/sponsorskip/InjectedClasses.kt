@@ -997,6 +997,50 @@ private fun skipEngineSmali(): String = """
         return-void
     .end method
 
+    .method public static dbgState($SKIP_STATE_CLASS;)V
+        .registers 5
+        .param p0, "state"
+
+        if-eqz p0, :return
+        new-instance v0, Ljava/lang/StringBuilder;
+        const-string v1, "t id="
+        invoke-direct {v0, v1}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
+        invoke-virtual {p0}, Ljava/lang/Object;->hashCode()I
+        move-result v1
+        invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+        const-string v1, " c="
+        invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+        iget-object v2, p0, $SKIP_STATE_CLASS->controller:Lp73/a;
+        invoke-virtual {v2}, Ljava/lang/Object;->hashCode()I
+        move-result v1
+        invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+        const-string v1, " k="
+        invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+        iget-object v2, p0, $SKIP_STATE_CLASS->controller:Lp73/a;
+        check-cast v2, Lcom/vk/libvideo/autoplay/VideoAutoPlay;
+        iget-object v2, v2, Lcom/vk/libvideo/autoplay/VideoAutoPlay;->K:Ljava/lang/ref/WeakReference;
+        if-eqz v2, :nok
+        invoke-virtual {v2}, Ljava/lang/ref/Reference;->get()Ljava/lang/Object;
+        move-result-object v2
+        check-cast v2, Landroid/view/View;
+        iget-object v3, p0, $SKIP_STATE_CLASS->view:Landroid/view/View;
+        if-eq v2, v3, :nok
+        const-string v1, "1"
+        goto :out
+
+        :nok
+        const-string v1, "0"
+
+        :out
+        invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+        invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+        move-result-object v0
+        invoke-static {v0}, $SKIP_ENGINE_CLASS;->log(Ljava/lang/String;)V
+
+        :return
+        return-void
+    .end method
+
     .method public static log(Ljava/lang/String;)V
         .registers 2
         .param p0, "message"
@@ -1339,10 +1383,19 @@ private fun skipEngineSmali(): String = """
     # An attached-surface change while the button is up: re-run the whole show path
     # (parent, size, placement) against the surface that just attached.
     .method public static redraw($SKIP_STATE_CLASS;)V
-        .registers 3
+        .registers 4
         .param p0, "state"
 
         if-eqz p0, :return
+        # A late redraw on a state that no longer owns the surface must not resurrect its
+        # chip over the owner's (#99).
+        invoke-static {p0}, $SKIP_BUTTON_CLASS;->owns($SKIP_STATE_CLASS;)Z
+        move-result v2
+        if-eqz v2, :owner
+        invoke-static {p0}, $SKIP_BUTTON_CLASS;->hide($SKIP_STATE_CLASS;)V
+        return-void
+
+        :owner
         iget-object v0, p0, $SKIP_STATE_CLASS->button:Landroid/widget/TextView;
         # Re-derive the label from the PLAYER's current position, not from lastIndex: a
         # resume (lock/unlock) rebuilds the state with lastIndex 0 and the first segment
@@ -1862,6 +1915,7 @@ private fun skipEngineSmali(): String = """
         goto :repost
 
         :live
+        invoke-static {v14}, $SKIP_ENGINE_CLASS;->dbgState($SKIP_STATE_CLASS;)V
         # Exactly one state renders a surface: the one the surface was actually attached
         # to. A hook burst (rotation, lock/unlock rebuild, preload hand-off) leaves
         # several state builds pointing at the same attached view through the global
@@ -2161,6 +2215,15 @@ private fun skipEngineSmali(): String = """
     .method private static put(Lp73/a;$SKIP_STATE_CLASS;)V
         .registers 5
 
+        # A hand-off to a new state build must not leave the previous build's chip
+        # standing: a replaced state may never tick again, so nothing would ever hide
+        # it and the stale label would win forever (#99).
+        sget-object v0, $SKIP_ENGINE_CLASS->ACTIVE:$SKIP_STATE_CLASS;
+        if-eqz v0, :no_prev
+        if-ne v0, p1, :no_prev
+        invoke-static {v0}, $SKIP_BUTTON_CLASS;->hide($SKIP_STATE_CLASS;)V
+
+        :no_prev
         sget-object v0, $SKIP_ENGINE_CLASS->MAP:Ljava/util/WeakHashMap;
         monitor-enter v0
         invoke-virtual {v0, p0}, Ljava/util/WeakHashMap;->remove(Ljava/lang/Object;)Ljava/lang/Object;
@@ -2237,6 +2300,8 @@ private fun skipEngineSmali(): String = """
         iput-object v0, p0, $SKIP_STATE_CLASS->attachView:Landroid/view/View;
         iget-object v5, p0, $SKIP_STATE_CLASS->button:Landroid/widget/TextView;
         if-eqz v5, :overlay
+        # The ticker dies below, so this state can no longer hide itself later: hide now.
+        invoke-static {p0}, $SKIP_BUTTON_CLASS;->hide($SKIP_STATE_CLASS;)V
         new-instance v0, $SKIP_MAIN_CLASS;
         const/4 v1, 0x3
         move-object v2, p0

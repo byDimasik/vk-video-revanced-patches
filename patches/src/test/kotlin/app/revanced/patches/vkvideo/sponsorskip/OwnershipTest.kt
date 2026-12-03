@@ -161,4 +161,30 @@ class OwnershipTest {
         assertTrue(rebuild.contains("->stateOf("), "the rebuilt state is not resolved")
         assertTrue(rebuild.contains("attachView:Landroid/view/View;"), "the rebuilt state never learns the view")
     }
+
+    @Test
+    fun `a hand-off hides the previous chip`() {
+        val engine = sponsorSkipSources()[SKIP_ENGINE_CLASS]!!
+        val put = engine.substringAfter(".method private static put").substringBefore(".end method")
+        assertTrue(put.contains("ACTIVE:$SKIP_STATE_CLASS"), "put does not read the previous active state")
+        assertTrue(put.contains("->hide("), "put leaves the previous chip standing")
+    }
+
+    @Test
+    fun `a stopped state hides its own chip`() {
+        val engine = sponsorSkipSources()[SKIP_ENGINE_CLASS]!!
+        val stop = engine.substringAfter(".method private static stop").substringBefore(".end method")
+        val hide = stop.indexOf("->hide(")
+        assertTrue(hide > 0, "stop does not hide the chip")
+        assertTrue(hide < stop.indexOf("->postMain("), "stop hides only in the deferred removal")
+    }
+
+    @Test
+    fun `a late redraw on a non-owner stays hidden`() {
+        val engine = sponsorSkipSources()[SKIP_ENGINE_CLASS]!!
+        val redraw = engine.substringAfter(".method public static redraw").substringBefore(".end method")
+        val own = redraw.indexOf("->owns(")
+        assertTrue(own > 0, "redraw does not consult ownership")
+        assertTrue(redraw.substring(own).contains("->hide("), "a non-owner redraw does not hide")
+    }
 }
