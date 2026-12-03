@@ -136,6 +136,7 @@ internal val requiredMethods = mapOf(
         "onVideoChanged:2", "onViewAttached:2", "onRelease:1", "tick:1", "onSeek:2", "skip:3",
         "rememberView:2", "viewOf:1", "redraw:1", "stateOf:1", "put:2", "clear:1", "stop:1", "active:0", "rearm:2",
         "reload:1", "rememberVideo:2", "videoOf:1", "postVideo:2", "rememberBar:1", "findBar:2", "revive:0", "onMain:0", "mainHandler:0", "postMain:1", "trace:2", "log:1", "logInt:2",
+        "pairAlive:2", "videoAlive:2", "attachedTo:1", "stale:2",
     ),
     SKIP_MAIN_CLASS to listOf("<init>:5", "run:0"),
     SKIP_BUTTON_CLASS to listOf("show:2", "hide:1", "dp:2", "minWidth:2", "place:1", "textColor:0", "anchorOf:1", "follow:1", "onPage:1", "owns:1", "indexAt:1", "dbg:4"),
@@ -154,7 +155,7 @@ internal val requiredFields = mapOf(
         "view", "attachView", "button", "listener", "listenerView", "buttonView", "listenerContainer",
         "anchor", "bar", "anchorX", "anchorY", "lastIndex",
         "lastToastMs", "lastPosMs", "stallTicks", "frozen",
-        "lastChangeMs", "emptyUntil", "deadTicks", "detached", "seenPos", "video",
+        "lastChangeMs", "emptyUntil", "deadTicks", "chipTicks", "detached", "seenPos", "video",
     ),
     PLAYED_SECTIONS_CLASS to listOf("strength", "track", "fractionEnd"),
 )
@@ -753,6 +754,7 @@ private fun skipStateSmali(): String = """
     .field public emptyUntil:J
     .field public stallTicks:I
     .field public deadTicks:I
+    .field public chipTicks:I
     .field public detached:Z
     .field public frozen:Z
     .field public seenPos:Z
@@ -775,6 +777,7 @@ private fun skipStateSmali(): String = """
         const/4 p1, 0x0
         iput p1, p0, $SKIP_STATE_CLASS->stallTicks:I
         iput p1, p0, $SKIP_STATE_CLASS->deadTicks:I
+        iput p1, p0, $SKIP_STATE_CLASS->chipTicks:I
         iput-boolean p1, p0, $SKIP_STATE_CLASS->detached:Z
         iput-boolean p1, p0, $SKIP_STATE_CLASS->frozen:Z
         iput-boolean p1, p0, $SKIP_STATE_CLASS->seenPos:Z
@@ -988,6 +991,10 @@ private fun skipEngineSmali(): String = """
 
         :scan
         if-eqz v4, :return
+        # The remembered entry can be a video behind; the controller's own field decides
+        # which video this resume belongs to (#103).
+        invoke-static {v4}, $SKIP_ENGINE_CLASS;->videoOf(Lp73/a;)Lcom/vk/dto/common/VideoFile;
+        move-result-object v6
         if-eqz v6, :return
         const-string v0, "revive"
         invoke-static {v0}, $SKIP_ENGINE_CLASS;->log(Ljava/lang/String;)V
@@ -1191,6 +1198,11 @@ private fun skipEngineSmali(): String = """
         return-void
 
         :on_main
+        # The field the hand-off just wrote is the truth. The hook and revive can carry
+        # a video one generation behind, and rebuilding from it resurrects the previous
+        # video's segments on the new one (#103).
+        invoke-static {v0}, $SKIP_ENGINE_CLASS;->videoOf(Lp73/a;)Lcom/vk/dto/common/VideoFile;
+        move-result-object v1
         if-eqz v1, :v1null
         invoke-static {}, $BEHAVIOR_STORE_CLASS;->isEnabled()Z
         move-result v2
@@ -1420,14 +1432,15 @@ private fun skipEngineSmali(): String = """
         return-void
 
         :owner
-        iget-object v0, p0, $SKIP_STATE_CLASS->button:Landroid/widget/TextView;
         # Re-derive the label from the PLAYER's current position, not from lastIndex: a
         # resume (lock/unlock) rebuilds the state with lastIndex 0 and the first segment
-        # text would flash until the next tick repositioned it (#99).
+        # text would flash until the next tick repositioned it (#99). Without a live
+        # position at all, hide beats the stale lastIndex (#103).
         invoke-static {p0}, $SKIP_BUTTON_CLASS;->indexAt($SKIP_STATE_CLASS;)I
         move-result v1
         if-ltz v1, :index
-        iget v1, p0, $SKIP_STATE_CLASS->lastIndex:I
+        invoke-static {p0}, $SKIP_BUTTON_CLASS;->hide($SKIP_STATE_CLASS;)V
+        return-void
 
         :index
         # show() also re-parents: a surface that moved to another window (fullscreen
@@ -1445,7 +1458,14 @@ private fun skipEngineSmali(): String = """
         if-eqz p1, :return
         sget-object v0, $SKIP_ENGINE_CLASS->VIDEOS:Ljava/util/WeakHashMap;
         monitor-enter v0
+        # The same video handed over again (resume, re-attach) keeps the entry; only a
+        # different identity is worth a write (#103).
+        invoke-virtual {v0, p0}, Ljava/util/WeakHashMap;->get(Ljava/lang/Object;)Ljava/lang/Object;
+        move-result-object v1
+        if-ne v1, p1, :skip
         invoke-virtual {v0, p0, p1}, Ljava/util/WeakHashMap;->put(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+
+        :skip
         monitor-exit v0
 
         :return
@@ -1510,6 +1530,16 @@ private fun skipEngineSmali(): String = """
         .registers 4
 
         if-eqz p0, :null
+        # The controller field is the truth: it is written by the very hand-off the hook
+        # sits on. The remembered entry can be one video behind after a switch the hook
+        # missed, and rebuilding from it would resurrect the previous video's segments
+        # on the new one (#103).
+        check-cast p0, Lcom/vk/libvideo/autoplay/VideoAutoPlay;
+        iget-object v1, p0, Lcom/vk/libvideo/autoplay/VideoAutoPlay;->C:Lcom/vk/dto/common/VideoFile;
+        if-eqz v1, :from_map
+        return-object v1
+
+        :from_map
         sget-object v0, $SKIP_ENGINE_CLASS->VIDEOS:Ljava/util/WeakHashMap;
         monitor-enter v0
         invoke-virtual {v0, p0}, Ljava/util/WeakHashMap;->get(Ljava/lang/Object;)Ljava/lang/Object;
@@ -1521,6 +1551,85 @@ private fun skipEngineSmali(): String = """
         :null
         const/4 v1, 0x0
         return-object v1
+    .end method
+
+    # Whether [video] is still the controller's live video. Identity, not equals():
+    # onVideoChanged stores the very object the hand-off put into the controller field.
+    # A null on either side cannot be judged and reads as alive (#103).
+    .method private static pairAlive(Lp73/a;Lcom/vk/dto/common/VideoFile;)Z
+        .registers 4
+
+        if-eqz p1, :yes
+        if-eqz p0, :yes
+        check-cast p0, Lcom/vk/libvideo/autoplay/VideoAutoPlay;
+        iget-object v0, p0, Lcom/vk/libvideo/autoplay/VideoAutoPlay;->C:Lcom/vk/dto/common/VideoFile;
+        if-eqz v0, :yes
+        if-ne v0, p1, :yes
+        const/4 v0, 0x0
+        return v0
+
+        :yes
+        const/4 v0, 0x1
+        return v0
+    .end method
+
+    .method private static videoAlive($SKIP_STATE_CLASS;Lp73/a;)Z
+        .registers 4
+
+        iget-object v0, p0, $SKIP_STATE_CLASS->video:Lcom/vk/dto/common/VideoFile;
+        invoke-static {p1, v0}, $SKIP_ENGINE_CLASS;->pairAlive(Lp73/a;Lcom/vk/dto/common/VideoFile;)Z
+        move-result v0
+        return v0
+    .end method
+
+    # Whether the view remembered for [controller] is attached (revive prefers that entry).
+    .method private static attachedTo(Lp73/a;)Z
+        .registers 4
+
+        if-eqz p0, :no
+        sget-object v0, $SKIP_ENGINE_CLASS->VIEWS:Ljava/util/WeakHashMap;
+        monitor-enter v0
+        invoke-virtual {v0, p0}, Ljava/util/WeakHashMap;->get(Ljava/lang/Object;)Ljava/lang/Object;
+        move-result-object v1
+        check-cast v1, Landroid/view/View;
+        monitor-exit v0
+        if-eqz v1, :no
+        invoke-virtual {v1}, Landroid/view/View;->isAttachedToWindow()Z
+        move-result v1
+        return v1
+
+        :no
+        const/4 v0, 0x0
+        return v0
+    .end method
+
+    # Drop a state that can no longer render: remove its MAP entry only while the map
+    # still points at IT (a newer build for the same controller must survive), release
+    # ACTIVE if it is this state, and stop it (hide + detach). Used when the controller
+    # has moved on to another video (#103).
+    .method private static stale($SKIP_STATE_CLASS;Lp73/a;)V
+        .registers 4
+
+        if-eqz p0, :return
+        sget-object v0, $SKIP_ENGINE_CLASS->MAP:Ljava/util/WeakHashMap;
+        monitor-enter v0
+        invoke-virtual {v0, p1}, Ljava/util/WeakHashMap;->get(Ljava/lang/Object;)Ljava/lang/Object;
+        move-result-object v1
+        if-ne v1, p0, :skip
+        invoke-virtual {v0, p1}, Ljava/util/WeakHashMap;->remove(Ljava/lang/Object;)Ljava/lang/Object;
+
+        :skip
+        monitor-exit v0
+        sget-object v1, $SKIP_ENGINE_CLASS->ACTIVE:$SKIP_STATE_CLASS;
+        if-ne v1, p0, :stop
+        const/4 v1, 0x0
+        sput-object v1, $SKIP_ENGINE_CLASS->ACTIVE:$SKIP_STATE_CLASS;
+
+        :stop
+        invoke-static {p0}, $SKIP_ENGINE_CLASS;->stop($SKIP_STATE_CLASS;)V
+
+        :return
+        return-void
     .end method
 
     .method private static rememberView(Lp73/a;Landroid/view/View;)V
@@ -1710,6 +1819,16 @@ private fun skipEngineSmali(): String = """
         iget-object v0, v14, $SKIP_STATE_CLASS->controller:Lp73/a;
         if-eqz v0, :return
         check-cast v0, Lcom/vk/libvideo/autoplay/VideoAutoPlay;
+        # One state belongs to one video identity. When the controller has moved on
+        # (channel switch, preload hand-off) this state's segments are a lie and its
+        # chip must go — nothing else would ever stop it (#103).
+        invoke-static {v14, v0}, $SKIP_ENGINE_CLASS;->videoAlive($SKIP_STATE_CLASS;Lp73/a;)Z
+        move-result v2
+        if-eqz v2, :same_video
+        invoke-static {v14, v0}, $SKIP_ENGINE_CLASS;->stale($SKIP_STATE_CLASS;Lp73/a;)V
+        return-void
+
+        :same_video
         invoke-static {}, Landroid/os/SystemClock;->elapsedRealtime()J
         move-result-wide v8
 
@@ -1918,15 +2037,12 @@ private fun skipEngineSmali(): String = """
         # A usable position outranks the surface probe: the player can hand the
         # weakref out later than it starts ticking, and a null weakref with a live
         # timeline is a live player, not a dead one.
-        if-eqz v5, :no_pos
-        const/4 v2, 0x0
-        iput v2, v14, $SKIP_STATE_CLASS->deadTicks:I
-        goto :live
-
-        :no_pos
-        iget v2, v14, $SKIP_STATE_CLASS->deadTicks:I
-        const/4 v6, 0x4
-        if-ge v2, v6, :live
+        if-eqz v5, :live_pos
+        # No live position in this state yet: hide beats rendering from timeline zero,
+        # which is the first segment on a resume even when the player is at 0:40 (#103).
+        iget v2, v14, $SKIP_STATE_CLASS->chipTicks:I
+        add-int/lit8 v2, v2, 0x1
+        iput v2, v14, $SKIP_STATE_CLASS->chipTicks:I
         new-instance v6, Ljava/lang/StringBuilder;
         const-string v7, "dead pos="
         invoke-direct {v6, v7}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
@@ -1936,7 +2052,22 @@ private fun skipEngineSmali(): String = """
         iget-object v7, v14, $SKIP_STATE_CLASS->view:Landroid/view/View;
         invoke-static {v6, v7}, $SKIP_ENGINE_CLASS;->trace(Ljava/lang/String;Landroid/view/View;)V
         invoke-static {v14}, $SKIP_BUTTON_CLASS;->hide($SKIP_STATE_CLASS;)V
-        goto :repost
+        # Six ticks without any live position: an unattached state can no longer render,
+        # kill it so its stale segments cannot come back. An attached one keeps waiting —
+        # the next attach/position may still land on it (#103).
+        const/4 v6, 0x6
+        if-ge v2, v6, :repost
+        invoke-static {v0}, $SKIP_ENGINE_CLASS;->attachedTo(Lp73/a;)Z
+        move-result v2
+        if-eqz v2, :repost
+        invoke-static {v14, v0}, $SKIP_ENGINE_CLASS;->stale($SKIP_STATE_CLASS;Lp73/a;)V
+        return-void
+
+        :live_pos
+        const/4 v2, 0x0
+        iput v2, v14, $SKIP_STATE_CLASS->chipTicks:I
+        iput v2, v14, $SKIP_STATE_CLASS->deadTicks:I
+        goto :live
 
         :live
         invoke-static {v14}, $SKIP_ENGINE_CLASS;->dbgState($SKIP_STATE_CLASS;)V
