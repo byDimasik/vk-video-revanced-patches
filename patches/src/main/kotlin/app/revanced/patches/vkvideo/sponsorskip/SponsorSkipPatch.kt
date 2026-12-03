@@ -19,8 +19,12 @@ val sponsorSkipPatch = bytecodePatch(
         val api = resolveAutoPlayApi(classDefs.toList()).also { autoPlayApi = it }
         injectSponsorSkipClasses(this, api)
 
+        // After the host's own `iput-object` of the video into the controller field: the
+        // hook and the engine read that field as the truth, so it must already hold the
+        // hand-off's video when the hook runs (#103).
         sponsorSkipVideoHandoffFingerprint.method.insertCall(
             "$SKIP_ENGINE_CLASS->onVideoChanged(${api.controller}$VIDEO_FILE_TYPE)V",
+            index = 1,
         )
         sponsorSkipViewAttachedFingerprint.method.insertCall(
             "$SKIP_ENGINE_CLASS->onViewAttached(${api.controller}Landroid/view/View;)V",
@@ -62,14 +66,14 @@ private fun MutableMethod.insertBeforeReturns(vararg instructions: String) {
 }
 
 /**
- * Prepends a static call that forwards every incoming argument (receiver
- * included) of this method. The inserts add no registers, so the parameter
- * window of the original body stays where it is.
+ * Inserts a static call that forwards every incoming argument (receiver
+ * included) of this method at [index]. The insert adds no registers, so the
+ * parameter window of the original body stays where it is.
  */
-private fun MutableMethod.insertCall(target: String, width: Int? = null) {
+private fun MutableMethod.insertCall(target: String, width: Int? = null, index: Int = 0) {
     val count = width ?: parameterWidth(this)
     val first = implementation!!.registerCount - parameterWidth(this)
     check(first + count <= 16) { "${definingClass}->$name: parameter window does not fit a 4-bit invoke" }
     val registers = (0 until count).joinToString(", ") { "v${first + it}" }
-    addInstruction(0, "invoke-static {$registers}, $target")
+    addInstruction(index, "invoke-static {$registers}, $target")
 }

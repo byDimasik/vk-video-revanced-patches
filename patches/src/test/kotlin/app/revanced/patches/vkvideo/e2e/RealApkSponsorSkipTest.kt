@@ -86,7 +86,7 @@ class RealApkSponsorSkipTest {
 
         applyPatches(context, sponsorSkipPatch)
 
-        assertHook(sponsorSkipVideoHandoffFingerprint.getMethod(context), "onVideoChanged", 3, 4)
+        assertHook(sponsorSkipVideoHandoffFingerprint.getMethod(context), "onVideoChanged", 3, 4, at = 1)
         assertHook(sponsorSkipViewAttachedFingerprint.getMethod(context), "onViewAttached", 2, 3)
         assertHook(sponsorSkipViewSetupFingerprint.getMethod(context), "onViewAttached", 1, 2)
         assertHook(sponsorSkipHolderFingerprint.getMethod(context), "onViewAttached", 3, 4)
@@ -464,9 +464,10 @@ class RealApkSponsorSkipTest {
         target: String,
         receiver: Int,
         argument: Int?,
+        at: Int = 0,
     ) {
         val instructions = method.getInstructions()
-        val instruction = instructions[0] as ReferenceInstruction
+        val instruction = instructions[at] as ReferenceInstruction
         assertEquals(Opcode.INVOKE_STATIC, instruction.opcode, "first instruction must be the hook")
         val reference = instruction.reference as MethodReference
         assertEquals(SKIP_ENGINE_CLASS, reference.definingClass)

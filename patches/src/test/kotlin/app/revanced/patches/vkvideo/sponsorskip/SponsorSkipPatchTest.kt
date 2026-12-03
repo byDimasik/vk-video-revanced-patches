@@ -56,15 +56,14 @@ class SponsorSkipPatchTest {
                 (it as ReferenceInstruction).reference.toString().endsWith("->video:Lcom/vk/dto/common/VideoFile;")
         }
         assertTrue(write >= 0, "the state does not keep the video")
-        // v1 is the enabled flag by then, so the field must take the parameter copy.
+        // #103: the state must carry the FIELD instance (the identity the tick compares
+        // against), not the hook argument, so the write sources a fresh videoOf result.
         val source = (hook[write] as TwoRegisterInstruction).registerA
+        assertEquals(Opcode.MOVE_RESULT_OBJECT, hook[write - 1].opcode, "the video write does not follow a call result")
+        assertEquals(source, (hook[write - 1] as OneRegisterInstruction).registerA, "the write uses another register")
         assertTrue(
-            hook.take(write).any {
-                it.opcode == Opcode.MOVE_OBJECT_FROM16 &&
-                    (it as TwoRegisterInstruction).registerA == source &&
-                    (it as TwoRegisterInstruction).registerB == 15
-            },
-            "the video field is not written from the parameter",
+            (hook[write - 2] as ReferenceInstruction).reference.toString().contains("->videoOf("),
+            "the video write is not sourced from videoOf",
         )
         // The remembered-video call has to take the same copy, not the enabled flag.
         val remember = hook.indexOfFirst {
@@ -184,11 +183,26 @@ class SponsorSkipPatchTest {
         val context = createBytecodeContext(*fixtures.toTypedArray())
         sponsorSkipPatch.execute(context)
 
-        assertHook(sponsorSkipVideoHandoffFingerprint.getMethod(context), "onVideoChanged", 3, 4)
+        assertHook(sponsorSkipVideoHandoffFingerprint.getMethod(context), "onVideoChanged", 3, 4, at = 1)
         assertHook(sponsorSkipViewAttachedFingerprint.getMethod(context), "onViewAttached", 2, 3)
         assertHook(sponsorSkipViewSetupFingerprint.getMethod(context), "onViewAttached", 1, 2)
         assertHook(sponsorSkipHolderFingerprint.getMethod(context), "onViewAttached", 3, 4)
         assertHook(sponsorSkipReleaseFingerprint.getMethod(context), "onRelease", 2, null)
+    }
+
+    @Test
+    fun `the video hook runs after the host writes the controller field`() {
+        val context = createBytecodeContext(*fixtures.toTypedArray())
+        sponsorSkipPatch.execute(context)
+        val instructions = sponsorSkipVideoHandoffFingerprint.getMethod(context).instr()
+        val write = instructions[0]
+        assertEquals(Opcode.IPUT_OBJECT, write.opcode, "the host field write is no longer first")
+        assertTrue(
+            (write as ReferenceInstruction).reference.toString().endsWith("->C:Lcom/vk/dto/common/VideoFile;"),
+            "the first instruction does not write the controller video field",
+        )
+        val hookRef = (instructions[1] as ReferenceInstruction).reference.toString()
+        assertTrue(hookRef.contains("->onVideoChanged("), "the hook is not right after the field write")
     }
 
     @Test
@@ -958,25 +972,44 @@ class SponsorSkipPatchTest {
         }
         assertTrue(readsLast, "the live arm does not read the remembered position")
 
-        val deadRead = tick.indexOfLast {
+        // #103: the grace now counts CHIP ticks without any live position and kills the
+        // state (stale) instead of eventually falling through into the scan.
+        val chipRead = tick.indexOfLast {
             it.opcode == Opcode.IGET &&
-                (it as ReferenceInstruction).reference.toString().contains("deadTicks:I")
+                (it as ReferenceInstruction).reference.toString().contains("chipTicks:I")
         }
-        assertTrue(deadRead > position, "the dead counter is not read after the position")
-        val deadGuard = deadRead + 1
-        assertEquals(Opcode.CONST_4, tick[deadGuard].opcode, "the dead threshold is not loaded")
-        assertEquals(4, (tick[deadGuard] as NarrowLiteralInstruction).narrowLiteral, "the dead grace is not four ticks")
-        assertEquals(Opcode.IF_GE, tick[deadGuard + 1].opcode, "sub-threshold counts do not stay live")
-        val live = branchTarget(tick, deadGuard + 1)
+        assertTrue(chipRead > position, "the chip counter is not read after the position")
+        assertEquals(Opcode.ADD_INT_LIT8, tick[chipRead + 1].opcode, "the chip counter is not raised")
+        assertEquals(
+            1,
+            (tick[chipRead + 1] as NarrowLiteralInstruction).narrowLiteral,
+            "the chip counter is not raised by one",
+        )
         val dead = tick.indexOfFirst {
             it.opcode == Opcode.INVOKE_STATIC &&
                 (it as ReferenceInstruction).reference.toString().contains("SkipButton;->hide")
         }
-        assertTrue(dead > deadGuard && dead < live, "the dead block does not hide inside its arm")
-        assertTrue(
-            tick.filterIndexed { index, _ -> index in (dead + 1) until live }.any { it.opcode == Opcode.GOTO },
-            "the dead arm does not leave past the scan",
-        )
+        assertTrue(dead > chipRead, "the no-live-position arm no longer hides")
+        val guard = tick.indexOfFirst {
+            it.opcode == Opcode.CONST_4 && (it as NarrowLiteralInstruction).narrowLiteral == 6
+        }
+        assertTrue(guard > dead, "the dead threshold is not loaded after the hide")
+        assertEquals(Opcode.IF_LT, tick[guard + 1].opcode, "sub-threshold counts do not stay live")
+        val live = branchTarget(tick, guard + 1)
+        val attachedGuard = tick.indexOfFirst {
+            it.opcode == Opcode.INVOKE_STATIC &&
+                (it as ReferenceInstruction).reference.toString().contains("->attachedTo(")
+        }
+        assertTrue(attachedGuard > guard && attachedGuard < live, "the attached exemption is gone")
+        // attachedTo() is 1 when attached: `if-nez` reposts (waits), so only 0 falls
+        // through into the kill.
+        assertEquals(Opcode.IF_NEZ, tick[attachedGuard + 2].opcode, "an attached state does not wait")
+        val kill = tick.withIndex().indexOfFirst { (index, it) ->
+            index > attachedGuard && it.opcode == Opcode.INVOKE_STATIC &&
+                (it as ReferenceInstruction).reference.toString().contains("->stale(")
+        }
+        assertTrue(kill > attachedGuard && kill < live, "the threshold does not kill the state")
+        assertEquals(Opcode.RETURN_VOID, tick[kill + 1].opcode, "the killed state does not stop ticking")
 
         val invalidate = tick.indexOfFirst {
             (it as? ReferenceInstruction)?.reference?.toString()?.endsWith("SeekbarSections;->invalidate()V") == true
@@ -1155,7 +1188,14 @@ class SponsorSkipPatchTest {
         val redraw = engineBody("redraw", "$SKIP_STATE_CLASS").replace(";;", ";")
         assertTrue(redraw.contains("->indexAt("), "redraw does not re-derive the index from the position")
         assertTrue(redraw.contains("->show("), "redraw does not re-parent and re-measure")
-        assertTrue(redraw.contains("->lastIndex:I"), "the redraw loses the segment index fallback")
+        assertTrue(
+            redraw.contains("SkipButton;->hide($SKIP_STATE_CLASS)V"),
+            "the redraw no longer hides on a missing live index",
+        )
+        assertTrue(
+            redraw.indexOf("->hide(") < redraw.indexOf("->show("),
+            "the redraw hides after show instead of standing down",
+        )
         val show = showBody()
         assertTrue(show.contains("iput p1, p0, $SKIP_STATE_CLASS->lastIndex:I"), "show does not record the index")
     }
@@ -1219,8 +1259,9 @@ class SponsorSkipPatchTest {
         target: String,
         receiver: Int,
         argument: Int?,
+        at: Int = 0,
     ) {
-        val instruction = method.instr()[0] as ReferenceInstruction
+        val instruction = method.instr()[at] as ReferenceInstruction
         assertEquals(Opcode.INVOKE_STATIC, instruction.opcode)
         val reference = instruction.reference as MethodReference
         assertEquals(SKIP_ENGINE_CLASS, reference.definingClass)
@@ -1242,7 +1283,7 @@ class SponsorSkipPatchTest {
 
     /** The three entry hooks, each with its posted op and the first token of its body. */
     private val guardedEntries = listOf(
-        GuardedEntry("onVideoChanged", "Lp73/a;Lcom/vk/dto/common/VideoFile;", 0, "->isEnabled()Z", 2),
+        GuardedEntry("onVideoChanged", "Lp73/a;Lcom/vk/dto/common/VideoFile;", 0, "->truthVideo(", 2),
         GuardedEntry("onRelease", "Lp73/a;", 1, "clear(Lp73/a;)V", 1),
         GuardedEntry("onSeek", "Ljava/lang/Object;J", 2, "MAP:", 2),
     )
