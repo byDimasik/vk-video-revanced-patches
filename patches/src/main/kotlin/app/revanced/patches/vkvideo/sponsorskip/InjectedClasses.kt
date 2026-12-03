@@ -1442,7 +1442,9 @@ private fun skipEngineSmali(): String = """
         # position at all, hide beats the stale lastIndex (#103).
         invoke-static {p0}, $SKIP_BUTTON_CLASS;->indexAt($SKIP_STATE_CLASS;)I
         move-result v1
-        if-ltz v1, :index
+        # if-gez branches when the index is zero or above; a -1 must fall through into
+        # the hide below.
+        if-gez v1, :index
         invoke-static {p0}, $SKIP_BUTTON_CLASS;->hide($SKIP_STATE_CLASS;)V
         return-void
 

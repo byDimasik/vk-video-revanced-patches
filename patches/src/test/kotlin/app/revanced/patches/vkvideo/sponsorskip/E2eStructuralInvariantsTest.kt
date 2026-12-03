@@ -168,7 +168,7 @@ class E2eStructuralInvariantsTest {
         val labels = Regex("(?m)^\\s*:index\\s*$").findAll(afterDerived).toList()
         assertTrue(labels.isNotEmpty(), "the show pad label is gone")
         val negativePad = afterDerived.substring(0, labels.last().range.first)
-        assertTrue(Regex("""if-ltz v1, :\w+""").containsMatchIn(negativePad), "a negative index no longer branches away")
+        assertTrue(Regex("""if-gez v1, :\w+""").containsMatchIn(negativePad), "a negative index no longer branches away")
         val padHide = negativePad.indexOf(smali("invoke-static {p0}, $SKIP_BUTTON_CLASS;->hide($SKIP_STATE_CLASS;)V"))
         assertTrue(padHide > -1, "the no-live-index arm does not hide the chip")
         assertTrue(negativePad.substring(padHide).contains("return-void"), "the no-live-index arm falls through into show")
