@@ -1,5 +1,6 @@
 package app.revanced.patches.vkvideo.sponsorskip
 
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -200,7 +201,6 @@ class OwnershipTest {
     }
 
     // ---- #103 identity invalidataion ---------------------------------------
-
     private object Identity {
         /** Reference copy of pairAlive: identity, null-tolerant. */
         fun alive(field: Any?, video: Any?): Boolean = field == null || video == null || field === video
@@ -228,6 +228,20 @@ class OwnershipTest {
     }
 
     @Test
+    fun `pairAlive compares identity and tolerates nulls on every side`() {
+        val engine = sponsorSkipSources()[SKIP_ENGINE_CLASS]!!
+        val pair = engine.substringAfter(".method private static pairAlive").substringBefore(".end method")
+        assertTrue(pair.contains("if-eq v0, p1, :yes"), "a matching identity does not read alive")
+        assertEquals(
+            3,
+            Regex("""if-eqz [vp]\d+, :yes""").findAll(pair).count(),
+            "a null video, controller or field no longer reads alive",
+        )
+        val tick = engine.substringAfter(".method public static tick").substringBefore(".end method")
+        assertTrue(tick.contains("if-nez v2, :same_video"), "an alive identity does not stay on the same-video path")
+    }
+
+    @Test
     fun `a kill drops the entry only while it still points at the state`() {
         val world = Identity.World()
         val controller = Any()
@@ -251,7 +265,33 @@ class OwnershipTest {
         val remember = engine.substringAfter(".method private static rememberVideo").substringBefore(".end method")
         val probe = remember.indexOf("invoke-virtual {v0, p0}, Ljava/util/WeakHashMap;->get(Ljava/lang/Object;)")
         assertTrue(probe > 0, "rememberVideo no longer probes the existing entry")
-        assertTrue(remember.contains("if-ne v1, p1, :skip"), "the same identity is no longer skipped")
-        assertTrue(remember.indexOf("->put(") > probe, "the write is not behind the identity probe")
+        // if-eq is "equal": an identical identity leaves the entry alone, anything else
+        // (first insert, replacement) falls through into the write.
+        assertTrue(remember.contains("if-eq v1, p1, :skip"), "the same identity is not skipped")
+        val write = remember.indexOf("->put(")
+        assertTrue(write > probe, "the write is not behind the identity probe")
+        assertTrue(write < remember.lastIndexOf(":skip"), "the write is not on the fall-through path")
+    }
+
+    @Test
+    fun `rememberVideo writes the first insert and a replacement, not a repeat`() {
+        val map = HashMap<Any, Any>()
+        val controller = Any()
+        val first = Any()
+        val replacement = Any()
+        rememberVideo(map, controller, first)
+        assertTrue(map[controller] === first, "the first insert was not stored")
+        rememberVideo(map, controller, replacement)
+        assertTrue(map[controller] === replacement, "a replaced video was not stored")
+        val previous = map[controller]
+        rememberVideo(map, controller, previous)
+        assertTrue(map[controller] === previous, "a repeated identity lost the entry")
+    }
+
+    /** Reference copy of rememberVideo: skip only an identical identity. */
+    private fun rememberVideo(map: HashMap<Any, Any>, controller: Any, video: Any?) {
+        if (video == null) return
+        if (map[controller] === video) return
+        map[controller] = video
     }
 }

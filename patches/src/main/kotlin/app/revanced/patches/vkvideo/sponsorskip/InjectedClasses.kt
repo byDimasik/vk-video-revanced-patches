@@ -1585,7 +1585,7 @@ private fun skipEngineSmali(): String = """
         check-cast p0, Lcom/vk/libvideo/autoplay/VideoAutoPlay;
         iget-object v0, p0, Lcom/vk/libvideo/autoplay/VideoAutoPlay;->C:Lcom/vk/dto/common/VideoFile;
         if-eqz v0, :yes
-        if-ne v0, p1, :yes
+        if-eq v0, p1, :yes
         const/4 v0, 0x0
         return v0
 
@@ -1849,7 +1849,7 @@ private fun skipEngineSmali(): String = """
         # stops this state.
         invoke-static {v14, v0}, $SKIP_ENGINE_CLASS;->videoAlive($SKIP_STATE_CLASS;Lp73/a;)Z
         move-result v2
-        if-eqz v2, :same_video
+        if-nez v2, :same_video
         invoke-static {v0}, $SKIP_ENGINE_CLASS;->videoOf(Lp73/a;)Lcom/vk/dto/common/VideoFile;
         move-result-object v2
         invoke-static {v0, v2}, $SKIP_ENGINE_CLASS;->onVideoChanged(Lp73/a;Lcom/vk/dto/common/VideoFile;)V

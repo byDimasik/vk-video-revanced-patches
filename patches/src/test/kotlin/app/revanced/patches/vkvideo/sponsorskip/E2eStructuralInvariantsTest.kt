@@ -203,7 +203,7 @@ class E2eStructuralInvariantsTest {
         val probe = tick.indexOf("->videoAlive(")
         assertTrue(probe > 0, "tick no longer checks the video identity")
         val after = tick.substring(probe)
-        assertTrue(Regex("""if-eqz v\d+, :\w+""").containsMatchIn(after), "a dead identity does not branch away")
+        assertTrue(Regex("""if-nez v\d+, :\w+""").containsMatchIn(after), "a dead identity does not branch away")
         assertTrue(
             after.contains("->onVideoChanged("),
             "a dead identity is not rebuilt",
@@ -248,7 +248,7 @@ class E2eStructuralInvariantsTest {
     fun `pairAlive compares identity, not equality`() {
         val engine = sponsorSkipSources()[SKIP_ENGINE_CLASS]!!
         val pair = engine.substringAfter(".method private static pairAlive").substringBefore(".end method")
-        assertTrue(pair.contains("if-ne v0, p1, :yes"), "pairAlive no longer compares identity")
+        assertTrue(pair.contains("if-eq v0, p1, :yes"), "pairAlive no longer compares identity")
         assertTrue(pair.contains("->C:Lcom/vk/dto/common/VideoFile;"), "pairAlive does not read the controller field")
         val stale = engine.substringAfter(".method private static stale").substringBefore(".end method")
         assertTrue(stale.contains("->remove(Ljava/lang/Object;)"), "stale does not drop the map entry")
