@@ -998,7 +998,7 @@ private fun skipEngineSmali(): String = """
     .end method
 
     .method public static dbgState($SKIP_STATE_CLASS;)V
-        .registers 5
+        .registers 9
         .param p0, "state"
 
         if-eqz p0, :return
@@ -1008,31 +1008,55 @@ private fun skipEngineSmali(): String = """
         invoke-virtual {p0}, Ljava/lang/Object;->hashCode()I
         move-result v1
         invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
-        const-string v1, " c="
-        invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
         iget-object v2, p0, $SKIP_STATE_CLASS->controller:Lp73/a;
         invoke-virtual {v2}, Ljava/lang/Object;->hashCode()I
         move-result v1
+        const-string v3, " c="
+        invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
         invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
-        const-string v1, " k="
-        invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-        iget-object v2, p0, $SKIP_STATE_CLASS->controller:Lp73/a;
+        const-string v3, " d="
+        invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+        invoke-interface {v2}, Lp73/a;->getDuration()J
+        move-result-wide v4
+        invoke-virtual {v0, v4, v5}, Ljava/lang/StringBuilder;->append(J)Ljava/lang/StringBuilder;
+        const-string v3, " gp="
+        invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+        invoke-interface {v2}, Lp73/a;->getPosition()J
+        move-result-wide v4
+        invoke-virtual {v0, v4, v5}, Ljava/lang/StringBuilder;->append(J)Ljava/lang/StringBuilder;
+        const-string v3, " vd="
+        invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+        iget-object v3, p0, $SKIP_STATE_CLASS->video:Lcom/vk/dto/common/VideoFile;
+        if-eqz v3, :nodur
+        invoke-interface {v3}, Lcom/vk/dto/common/VideoFile;->getDuration()I
+        move-result v4
+        int-to-long v4, v4
+        goto :dur
+        :nodur
+        const-wide/16 v4, -0x1
+
+        :dur
+        invoke-virtual {v0, v4, v5}, Ljava/lang/StringBuilder;->append(J)Ljava/lang/StringBuilder;
+        const-string v3, " katt="
+        invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
         check-cast v2, Lcom/vk/libvideo/autoplay/VideoAutoPlay;
         iget-object v2, v2, Lcom/vk/libvideo/autoplay/VideoAutoPlay;->K:Ljava/lang/ref/WeakReference;
         if-eqz v2, :nok
         invoke-virtual {v2}, Ljava/lang/ref/Reference;->get()Ljava/lang/Object;
         move-result-object v2
         check-cast v2, Landroid/view/View;
-        iget-object v3, p0, $SKIP_STATE_CLASS->view:Landroid/view/View;
-        if-eq v2, v3, :nok
-        const-string v1, "1"
-        goto :out
-
+        if-eqz v2, :nok
+        invoke-virtual {v2}, Landroid/view/View;->isAttachedToWindow()Z
+        move-result v3
+        const-string v4, "1 "
+        goto :katto
         :nok
-        const-string v1, "0"
+        const-string v4, "0 "
+        const/4 v3, 0x0
 
-        :out
-        invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+        :katto
+        invoke-virtual {v0, v4}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+        invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
         invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
         move-result-object v0
         invoke-static {v0}, $SKIP_ENGINE_CLASS;->log(Ljava/lang/String;)V
