@@ -133,6 +133,17 @@ class OwnershipTest {
     }
 
     @Test
+    fun `a resume redraw hides while no live position exists`() {
+        val engine = sponsorSkipSources()[SKIP_ENGINE_CLASS]!!
+        val redraw = engine.substringAfter(".method public static redraw").substringBefore(".end method")
+        val derived = redraw.indexOf("->indexAt(")
+        val show = redraw.indexOf("->show(")
+        val hide = redraw.indexOf("hide(", derived)
+        assertTrue(derived > 0, "redraw lost the position derivation")
+        assertTrue(hide > derived && hide < show, "the no-live-index pad does not hide before show")
+    }
+
+    @Test
     fun `the click falls back to the remembered position`() {
         val engine = sponsorSkipSources()[SKIP_ENGINE_CLASS]!!
         val skip = engine.substringAfter(".method public static skip").substringBefore(".end method")
@@ -186,5 +197,61 @@ class OwnershipTest {
         val own = redraw.indexOf("->owns(")
         assertTrue(own > 0, "redraw does not consult ownership")
         assertTrue(redraw.substring(own).contains("->hide("), "a non-owner redraw does not hide")
+    }
+
+    // ---- #103 identity invalidataion ---------------------------------------
+
+    private object Identity {
+        /** Reference copy of pairAlive: identity, null-tolerant. */
+        fun alive(field: Any?, video: Any?): Boolean = field == null || video == null || field === video
+
+        /** Reference copy of stale(): drop the entry only while it still points at this state. */
+        class World {
+            val map = HashMap<Any, Any>()
+            var active: Any? = null
+            val stopped = mutableListOf<Any>()
+
+            fun kill(state: Any, controller: Any) {
+                if (map[controller] === state) map.remove(controller)
+                if (active === state) active = null
+                stopped += state
+            }
+        }
+    }
+
+    @Test
+    fun `the same video handed over again reads alive`() {
+        val video = Any()
+        assertTrue(Identity.alive(video, video), "the same identity reads dead")
+        assertFalse(Identity.alive(video, Any()), "a different identity reads alive")
+        assertTrue(Identity.alive(null, video), "a null field cannot be judged and must read alive")
+    }
+
+    @Test
+    fun `a kill drops the entry only while it still points at the state`() {
+        val world = Identity.World()
+        val controller = Any()
+        val old = Any()
+        val fresh = Any()
+        world.map[controller] = old
+        world.active = old
+        world.kill(old, controller)
+        assertFalse(world.map.containsKey(controller), "the killed state kept the entry")
+        assertTrue(world.active == null, "the killed state stayed active")
+        assertTrue(world.stopped.contains(old), "the killed state was not stopped")
+        // A newer build for the same controller owns the entry now.
+        world.map[controller] = fresh
+        world.kill(old, controller)
+        assertTrue(world.map[controller] === fresh, "a kill by the old state removed the newer build")
+    }
+
+    @Test
+    fun `handing the same video to rememberVideo keeps the remembered entry`() {
+        val engine = sponsorSkipSources()[SKIP_ENGINE_CLASS]!!
+        val remember = engine.substringAfter(".method private static rememberVideo").substringBefore(".end method")
+        val probe = remember.indexOf("invoke-virtual {v0, p0}, Ljava/util/WeakHashMap;->get(Ljava/lang/Object;)")
+        assertTrue(probe > 0, "rememberVideo no longer probes the existing entry")
+        assertTrue(remember.contains("if-ne v1, p1, :skip"), "the same identity is no longer skipped")
+        assertTrue(remember.indexOf("->put(") > probe, "the write is not behind the identity probe")
     }
 }

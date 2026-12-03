@@ -958,25 +958,41 @@ class SponsorSkipPatchTest {
         }
         assertTrue(readsLast, "the live arm does not read the remembered position")
 
-        val deadRead = tick.indexOfLast {
+        // #103: the grace now counts CHIP ticks without any live position and kills the
+        // state (stale) instead of eventually falling through into the scan.
+        val chipRead = tick.indexOfLast {
             it.opcode == Opcode.IGET &&
-                (it as ReferenceInstruction).reference.toString().contains("deadTicks:I")
+                (it as ReferenceInstruction).reference.toString().contains("chipTicks:I")
         }
-        assertTrue(deadRead > position, "the dead counter is not read after the position")
-        val deadGuard = deadRead + 1
-        assertEquals(Opcode.CONST_4, tick[deadGuard].opcode, "the dead threshold is not loaded")
-        assertEquals(4, (tick[deadGuard] as NarrowLiteralInstruction).narrowLiteral, "the dead grace is not four ticks")
-        assertEquals(Opcode.IF_GE, tick[deadGuard + 1].opcode, "sub-threshold counts do not stay live")
-        val live = branchTarget(tick, deadGuard + 1)
+        assertTrue(chipRead > position, "the chip counter is not read after the position")
+        assertEquals(Opcode.ADD_INT_LIT8, tick[chipRead + 1].opcode, "the chip counter is not raised")
+        assertEquals(
+            1,
+            (tick[chipRead + 1] as NarrowLiteralInstruction).narrowLiteral,
+            "the chip counter is not raised by one",
+        )
         val dead = tick.indexOfFirst {
             it.opcode == Opcode.INVOKE_STATIC &&
                 (it as ReferenceInstruction).reference.toString().contains("SkipButton;->hide")
         }
-        assertTrue(dead > deadGuard && dead < live, "the dead block does not hide inside its arm")
-        assertTrue(
-            tick.filterIndexed { index, _ -> index in (dead + 1) until live }.any { it.opcode == Opcode.GOTO },
-            "the dead arm does not leave past the scan",
-        )
+        assertTrue(dead > chipRead, "the no-live-position arm no longer hides")
+        val guard = tick.indexOfFirst {
+            it.opcode == Opcode.CONST_4 && (it as NarrowLiteralInstruction).narrowLiteral == 6
+        }
+        assertTrue(guard > dead, "the dead threshold is not loaded after the hide")
+        assertEquals(Opcode.IF_GE, tick[guard + 1].opcode, "sub-threshold counts do not stay live")
+        val live = branchTarget(tick, guard + 1)
+        val attachedGuard = tick.indexOfFirst {
+            it.opcode == Opcode.INVOKE_STATIC &&
+                (it as ReferenceInstruction).reference.toString().contains("->attachedTo(")
+        }
+        assertTrue(attachedGuard > guard && attachedGuard < live, "the attached exemption is gone")
+        val kill = tick.withIndex().indexOfFirst { (index, it) ->
+            index > attachedGuard && it.opcode == Opcode.INVOKE_STATIC &&
+                (it as ReferenceInstruction).reference.toString().contains("->stale(")
+        }
+        assertTrue(kill > attachedGuard && kill < live, "the threshold does not kill the state")
+        assertEquals(Opcode.RETURN_VOID, tick[kill + 1].opcode, "the killed state does not stop ticking")
 
         val invalidate = tick.indexOfFirst {
             (it as? ReferenceInstruction)?.reference?.toString()?.endsWith("SeekbarSections;->invalidate()V") == true
@@ -1155,7 +1171,14 @@ class SponsorSkipPatchTest {
         val redraw = engineBody("redraw", "$SKIP_STATE_CLASS").replace(";;", ";")
         assertTrue(redraw.contains("->indexAt("), "redraw does not re-derive the index from the position")
         assertTrue(redraw.contains("->show("), "redraw does not re-parent and re-measure")
-        assertTrue(redraw.contains("->lastIndex:I"), "the redraw loses the segment index fallback")
+        assertTrue(
+            redraw.contains("SkipButton;->hide($SKIP_STATE_CLASS)V"),
+            "the redraw no longer hides on a missing live index",
+        )
+        assertTrue(
+            redraw.indexOf("->hide(") < redraw.indexOf("->show("),
+            "the redraw hides after show instead of standing down",
+        )
         val show = showBody()
         assertTrue(show.contains("iput p1, p0, $SKIP_STATE_CLASS->lastIndex:I"), "show does not record the index")
     }

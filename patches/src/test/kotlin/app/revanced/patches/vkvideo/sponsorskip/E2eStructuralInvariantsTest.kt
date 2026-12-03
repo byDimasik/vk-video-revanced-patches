@@ -144,42 +144,109 @@ class E2eStructuralInvariantsTest {
     // ---- #92 placement re-derivation ----------------------------------------
 
     @Test
-    fun `redraw re-shows with the last stored index, not segments zero`() {
+    fun `redraw re-shows only against a live index, never a stale lastIndex`() {
         val redraw = redraw()
-        // #99: the label index may be re-derived from the player's live position
-        // (indexAt) with lastIndex as the fallback - that is STRICTER than reusing
-        // the stored index. What must never return is a constant segments[0]:
-        // v1 must be produced by indexAt's move-result or an iget of lastIndex,
-        // and show() must be called with that v1.
         val derived = smali("invoke-static {p0}, $SKIP_BUTTON_CLASS;->indexAt($SKIP_STATE_CLASS;)I")
-        val moved = smali("move-result v1")
-        val read = smali("iget v1, p0, $SKIP_STATE_CLASS->lastIndex:I")
         val call = smali("invoke-static {p0, v1}, $SKIP_BUTTON_CLASS;->show($SKIP_STATE_CLASS;I)V")
-        // #99: the visibility probe became an OWNERSHIP probe - a late redraw on a
-        // state that no longer owns the surface must hide, not resurrect its chip.
+        // #99: the visibility gate became an OWNERSHIP gate.
         assertTrue(redraw.contains("->owns("), "redraw no longer probes surface ownership")
         val ownerIdx = redraw.indexOf("->owns(")
-        val hideIdx = redraw.indexOf("hide(")
-        assertTrue(hideIdx > -1 && hideIdx < redraw.indexOf("indexAt"), "non-owner redraw no longer hides")
+        val ownerHide = redraw.indexOf("hide(")
+        assertTrue(ownerHide > -1 && ownerHide < redraw.indexOf("indexAt"), "non-owner redraw no longer hides")
+        assertTrue(ownerIdx < redraw.indexOf("indexAt"), "ownership is checked after the label derivation")
         assertTrue(redraw.contains(derived), "redraw no longer re-derives the index from the live position")
-        assertTrue(redraw.contains(read), "redraw no longer falls back to lastIndex (iget)")
         assertTrue(redraw.contains(call), "redraw does not re-show the chip at an index")
-        val callAt = redraw.indexOf(call)
-        val derivedAt = redraw.indexOf(derived)
-        assertTrue(callAt > derivedAt, "show() is not called after the index derivation")
-        val between = redraw.substring(derivedAt, callAt)
-        assertTrue(between.contains(moved), "indexAt's result is not captured into v1")
-        assertTrue(
-            between.contains(read),
-            "the lastIndex fallback read is gone from between derivation and show()",
+        assertTrue(redraw.indexOf(call) > redraw.indexOf(derived), "show() is not called after the derivation")
+        val between = redraw.substring(redraw.indexOf(derived), redraw.indexOf(call))
+        assertTrue(between.contains(smali("move-result v1")), "indexAt's result is not captured into v1")
+        // #103: with no live index, hide wins over the stale lastIndex (0 after a rebuild).
+        assertFalse(
+            smali("iget v1, p0, $SKIP_STATE_CLASS->lastIndex:I") in between,
+            "redraw still falls back to the stale lastIndex",
         )
-        assertTrue(
-            Regex("const/4 v1, 0x0").containsMatchIn(between).not(),
-            "redraw hard-codes segment 0 into v1",
-        )
+        val afterDerived = redraw.substring(redraw.indexOf(derived) + derived.length)
+        val labels = Regex("(?m)^\\s*:index\\s*$").findAll(afterDerived).toList()
+        assertTrue(labels.isNotEmpty(), "the show pad label is gone")
+        val negativePad = afterDerived.substring(0, labels.last().range.first)
+        assertTrue(Regex("""if-ltz v1, :\w+""").containsMatchIn(negativePad), "a negative index no longer branches away")
+        val padHide = negativePad.indexOf(smali("invoke-static {p0}, $SKIP_BUTTON_CLASS;->hide($SKIP_STATE_CLASS;)V"))
+        assertTrue(padHide > -1, "the no-live-index arm does not hide the chip")
+        assertTrue(negativePad.substring(padHide).contains("return-void"), "the no-live-index arm falls through into show")
         // The index redraw passes must be the one show() stored.
         val show = show()
         assertTrue(show.contains(smali("iput p1, p0, $SKIP_STATE_CLASS->lastIndex:I")), "show no longer records its index")
+    }
+
+    // ---- #103 resume gate, video identity, dead-chip kill -------------------
+
+    private fun tick() = method(SKIP_ENGINE_CLASS, ".method public static tick", "tick()")
+
+    @Test
+    fun `tick renders only after a live position exists`() {
+        val tick = tick()
+        val gate = tick.indexOf(smali("chipTicks:I"))
+        val live = Regex("(?m)^\\s*:live_pos\\s*$").find(tick)!!.range.first
+        assertTrue(gate > 0 && live > gate, "the live-position gate is gone")
+        // The no-position path must hide, not fall through into evaluate.
+        val dead = tick.substring(gate, live)
+        assertTrue(dead.contains(smali("$SKIP_BUTTON_CLASS;->hide(")), "the no-position pad does not hide the chip")
+        assertTrue(tick.indexOf("->evaluate(") > live, "evaluate still runs before the live-position gate")
+        assertTrue(
+            tick.indexOf("->skip(") > live,
+            "autoskip still runs before the live-position gate",
+        )
+    }
+
+    @Test
+    fun `a tick on a state the controller left kills the chip`() {
+        val tick = tick()
+        val probe = tick.indexOf("->videoAlive(")
+        assertTrue(probe > 0, "tick no longer checks the video identity")
+        val after = tick.substring(probe)
+        assertTrue(Regex("""if-eqz v\d+, :\w+""").containsMatchIn(after), "a dead identity does not branch away")
+        assertTrue(after.contains("->stale("), "a dead identity is not dropped")
+        assertTrue(tick.indexOf("->evaluate(") > tick.indexOf("->stale("), "evaluate runs before the identity kill")
+    }
+
+    @Test
+    fun `a state with no live position for N ticks is killed unless attached`() {
+        val tick = tick()
+        val inc = tick.indexOf(smali("chipTicks:I"))
+        assertTrue(inc > 0, "chipTicks is never read")
+        assertTrue(
+            Regex("iget v\\d+, v\\d+, " + Regex.escape(SKIP_STATE_CLASS) + "->chipTicks:I\\s+add-int/lit8 v\\d+, v\\d+, 0x1")
+                .containsMatchIn(tick),
+            "chipTicks is no longer incremented",
+        )
+        assertTrue(Regex("""const/4 v\d+, 0x6""").containsMatchIn(tick), "the dead-chip threshold is gone")
+        val attached = tick.indexOf("->attachedTo(")
+        assertTrue(attached > 0, "an attached state no longer gets an exemption")
+        val kill = tick.indexOf("->stale(", attached)
+        assertTrue(kill > attached, "stale() runs before the attached exemption")
+    }
+
+    @Test
+    fun `videoOf reads the controller field before the remembered map`() {
+        val engine = sponsorSkipSources()[SKIP_ENGINE_CLASS]!!
+        val videoOf = engine.substringAfter(".method private static videoOf").substringBefore(".end method")
+        val field = videoOf.indexOf("->C:Lcom/vk/dto/common/VideoFile;")
+        assertTrue(field > 0, "videoOf no longer consults the controller field")
+        assertTrue(videoOf.indexOf("VIDEOS:") > field, "the map read was not demoted below the field")
+        val onChanged = engine.substringAfter(".method public static onVideoChanged").substringBefore(".end method")
+        assertTrue(onChanged.contains("->videoOf("), "onVideoChanged trusts its argument instead of the field")
+        val revive = engine.substringAfter(".method public static revive").substringBefore(".end method")
+        assertTrue(revive.contains("->videoOf("), "revive rebuilds from the remembered entry")
+    }
+
+    @Test
+    fun `pairAlive compares identity, not equality`() {
+        val engine = sponsorSkipSources()[SKIP_ENGINE_CLASS]!!
+        val pair = engine.substringAfter(".method private static pairAlive").substringBefore(".end method")
+        assertTrue(pair.contains("if-ne v0, p1, :yes"), "pairAlive no longer compares identity")
+        assertTrue(pair.contains("->C:Lcom/vk/dto/common/VideoFile;"), "pairAlive does not read the controller field")
+        val stale = engine.substringAfter(".method private static stale").substringBefore(".end method")
+        assertTrue(stale.contains("->remove(Ljava/lang/Object;)"), "stale does not drop the map entry")
+        assertTrue(stale.contains(smali("$SKIP_ENGINE_CLASS;->stop(")), "stale does not stop the state")
     }
 
     // ---- #89/#91/#94 band colouring ----------------------------------------
