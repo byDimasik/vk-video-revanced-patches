@@ -221,7 +221,7 @@ class E2eStructuralInvariantsTest {
                 .containsMatchIn(tick),
             "chipTicks is no longer incremented",
         )
-        assertTrue(Regex("""const/16 v\d+, 0x14""").containsMatchIn(tick), "the dead-chip threshold is gone")
+        assertTrue(Regex("""const/4 v\d+, 0x6""").containsMatchIn(tick), "the dead-chip threshold is gone")
         val attached = tick.indexOf("->attachedTo(")
         assertTrue(attached > 0, "an attached state no longer gets an exemption")
         val kill = tick.indexOf("->stale(", attached)

@@ -991,7 +991,7 @@ class SponsorSkipPatchTest {
         }
         assertTrue(dead > chipRead, "the no-live-position arm no longer hides")
         val guard = tick.indexOfFirst {
-            it.opcode == Opcode.CONST_16 && (it as NarrowLiteralInstruction).narrowLiteral == 20
+            it.opcode == Opcode.CONST_4 && (it as NarrowLiteralInstruction).narrowLiteral == 6
         }
         assertTrue(guard > dead, "the dead threshold is not loaded after the hide")
         assertEquals(Opcode.IF_LT, tick[guard + 1].opcode, "sub-threshold counts do not stay live")
@@ -1001,6 +1001,9 @@ class SponsorSkipPatchTest {
                 (it as ReferenceInstruction).reference.toString().contains("->attachedTo(")
         }
         assertTrue(attachedGuard > guard && attachedGuard < live, "the attached exemption is gone")
+        // attachedTo() is 1 when attached: `if-nez` reposts (waits), so only 0 falls
+        // through into the kill.
+        assertEquals(Opcode.IF_NEZ, tick[attachedGuard + 2].opcode, "an attached state does not wait")
         val kill = tick.withIndex().indexOfFirst { (index, it) ->
             index > attachedGuard && it.opcode == Opcode.INVOKE_STATIC &&
                 (it as ReferenceInstruction).reference.toString().contains("->stale(")

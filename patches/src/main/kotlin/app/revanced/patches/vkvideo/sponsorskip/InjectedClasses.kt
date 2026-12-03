@@ -1468,7 +1468,9 @@ private fun skipEngineSmali(): String = """
         # different identity is worth a write (#103).
         invoke-virtual {v0, p0}, Ljava/util/WeakHashMap;->get(Ljava/lang/Object;)Ljava/lang/Object;
         move-result-object v1
-        if-ne v1, p1, :skip
+        check-cast v1, Lcom/vk/dto/common/VideoFile;
+        # if-eq is "equal": only an identical identity leaves the existing entry alone.
+        if-eq v1, p1, :skip
         invoke-virtual {v0, p0, p1}, Ljava/util/WeakHashMap;->put(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
 
         :skip
@@ -1836,8 +1838,6 @@ private fun skipEngineSmali(): String = """
         .param p0, "state"
 
         move-object/from16 v14, p0
-        const-string v10, "tick"
-        invoke-static {v10}, $SKIP_ENGINE_CLASS;->log(Ljava/lang/String;)V
         if-eqz v14, :return
         iget-object v0, v14, $SKIP_STATE_CLASS->controller:Lp73/a;
         if-eqz v0, :return
@@ -2089,11 +2089,12 @@ private fun skipEngineSmali(): String = """
         # Six ticks without any live position: an unattached state can no longer render,
         # kill it so its stale segments cannot come back. An attached one keeps waiting —
         # the next attach/position may still land on it (#103).
-        const/16 v6, 0x14
+        const/4 v6, 0x6
+        # if-lt is "less than": below the threshold the state waits.
         if-lt v2, v6, :repost
         invoke-static {v0}, $SKIP_ENGINE_CLASS;->attachedTo(Lp73/a;)Z
         move-result v2
-        if-eqz v2, :repost
+        if-nez v2, :repost
         invoke-static {v14, v0}, $SKIP_ENGINE_CLASS;->stale($SKIP_STATE_CLASS;Lp73/a;)V
         return-void
 
@@ -2139,8 +2140,6 @@ private fun skipEngineSmali(): String = """
         invoke-static {v14}, $SKIP_BUTTON_CLASS;->hide($SKIP_STATE_CLASS;)V
 
         :repost
-        const-string v10, "repost"
-        invoke-static {v10}, $SKIP_ENGINE_CLASS;->log(Ljava/lang/String;)V
         invoke-static {v14}, $SKIP_BUTTON_CLASS;->follow($SKIP_STATE_CLASS;)V
         iget-object v0, v14, $SKIP_STATE_CLASS->handler:Landroid/os/Handler;
         if-eqz v0, :return
