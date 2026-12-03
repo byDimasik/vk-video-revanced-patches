@@ -31,3 +31,28 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_ACTOR: ${{ github.actor }}
+
+  # PR-blocking deterministic e2e layer (#100): the structural smali invariants
+  # won in #78-#98. No device and no APK snapshot, so it runs on every PR and
+  # fails the PR on any regression. Branch protection requires this check.
+  deterministic-e2e:
+    needs: build-and-check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v3
+
+      - name: Run deterministic e2e suite
+        run: make test-e2e-static
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_ACTOR: ${{ github.actor }}
