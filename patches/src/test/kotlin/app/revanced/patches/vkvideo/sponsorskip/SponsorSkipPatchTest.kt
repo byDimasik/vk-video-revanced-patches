@@ -1040,7 +1040,7 @@ class SponsorSkipPatchTest {
         }
         val positionRegister = (tick[positionRead + 1] as OneRegisterInstruction).registerA
         assertEquals(positionRegister, (tick[lastPos + 1] as ThreeRegisterInstruction).registerB, "the compare does not read the position")
-        assertEquals(Opcode.IF_NEZ, tick[lastPos + 2].opcode, "the compare is not a changed/unchanged split")
+        assertEquals(Opcode.IF_EQZ, tick[lastPos + 2].opcode, "the compare is not a changed/unchanged split")
         val lastPosWrite = tick.indexOfFirst {
             it.opcode == Opcode.IPUT_WIDE &&
                 (it as ReferenceInstruction).reference.toString().contains("lastPosMs:J")

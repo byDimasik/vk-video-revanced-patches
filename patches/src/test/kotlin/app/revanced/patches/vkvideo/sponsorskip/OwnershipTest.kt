@@ -294,4 +294,142 @@ class OwnershipTest {
         if (map[controller] === video) return
         map[controller] = video
     }
+
+    // ---- #105 settle gate across position discontinuities --------------------
+    /** The descriptor constants end in `;`, so a following `;` doubles it. */
+    private fun smali(text: String): String = text.replace(";;", ";")
+
+    private object Settle {
+        const val TOL = 1500L
+        const val BUDGET = 6
+
+        /** Reference copy of the gate: a settle end plus a bounded hold budget. */
+        class State {
+            var settleEndMs = TOL
+            var settleTicks = 0
+
+            /** The host seek hook: arm at the target, then evaluate. */
+            fun seek(target: Long, segments: List<LongRange>): Int {
+                settleEndMs = target + TOL
+                settleTicks = 0
+                return index(target, segments)
+            }
+
+            /** evaluate()/indexAt() shape: hold while the position is inside the gate. */
+            fun index(pos: Long, segments: List<LongRange>): Int {
+                if (pos >= settleEndMs) {
+                    settleEndMs = 0
+                    settleTicks = 0
+                } else {
+                    settleTicks++
+                    if (settleTicks >= BUDGET) {
+                        // A paused player never advances: the budget disarms the gate.
+                        settleEndMs = 0
+                    } else {
+                        return -1
+                    }
+                }
+                return segments.indexOfFirst { pos + 750 >= it.first && pos - 750 < it.last }
+            }
+        }
+    }
+
+    // segment[0] spans the first 20s ("Важнейшая новость"), segment[1] starts at 40s.
+    private val settleSegments = listOf(0L..20_000L, 40_000L..70_000L)
+
+    @Test
+    fun `a resume flash at clock zero never renders the first segment chip`() {
+        val state = Settle.State()
+        // The player reports 0 before seeking to the 40s resume point: no chip.
+        assertEquals(-1, state.index(0L, settleSegments), "segment[0] rendered at the pre-seek zero")
+        // The real resume position arrives: the second segment is shown, not the first.
+        assertEquals(1, state.index(40_000L, settleSegments), "the resume position did not clear the gate")
+    }
+
+    @Test
+    fun `an autoskip seek holds the chip until the seek target lands`() {
+        val state = Settle.State()
+        // Trusted playback inside segment[0].
+        assertEquals(0, state.index(12_000L, settleSegments), "the first segment is not rendered before any seek")
+        // Autoskip seeks out; the player lags at an old/zero position.
+        assertEquals(-1, state.seek(60_000L, settleSegments), "the seek target already rendered")
+        assertEquals(-1, state.index(0L, settleSegments), "the post-seek zero rendered segment[0]")
+        assertEquals(-1, state.index(0L, settleSegments), "the lagging zero rendered again")
+        // Only a position past the target + tolerance may render.
+        assertEquals(-1, state.index(60_000L, settleSegments), "the exact target already rendered")
+        assertEquals(1, state.index(61_600L, settleSegments), "a passed target does not render again")
+    }
+
+    @Test
+    fun `a genuine playback start from zero shows the chip after the window`() {
+        val state = Settle.State()
+        var index = -1
+        for (pos in 0L..2_000L step 250L) {
+            index = state.index(pos, settleSegments)
+            if (index >= 0) break
+        }
+        assertEquals(0, index, "the first segment chip never appears on a normal start")
+    }
+
+    @Test
+    fun `a paused player past the budget is not hidden forever`() {
+        val state = Settle.State()
+        var index = -1
+        repeat(8) { index = state.index(0L, settleSegments) }
+        assertEquals(0, index, "a paused zero position never expires the gate")
+    }
+
+    @Test
+    fun `steady trusted playback is never gated`() {
+        val state = Settle.State()
+        assertEquals(1, state.index(45_000L, settleSegments), "a steady position was held")
+        assertEquals(1, state.index(45_250L, settleSegments), "a steady continuation was held")
+    }
+
+    @Test
+    fun `the state carries the gate and the constructor arms it`() {
+        val state = sponsorSkipSources()[SKIP_STATE_CLASS]!!
+        assertTrue(state.contains(".field public settleEndMs:J"), "the settle end is gone")
+        assertTrue(state.contains(".field public settleTicks:I"), "the settle budget is gone")
+        val ctor = state.substringAfter(".method public constructor <init>").substringBefore(".end method")
+        assertTrue(
+            Regex("""const-wide/16 p1, 1500\s+iput-wide p1, p0, """ + Regex.escape(SKIP_STATE_CLASS) + """->settleEndMs:J""")
+                .containsMatchIn(ctor),
+            "a fresh state no longer starts gated",
+        )
+    }
+
+    @Test
+    fun `every host seek arms the gate at its target`() {
+        val engine = sponsorSkipSources()[SKIP_ENGINE_CLASS]!!
+        val onSeek = engine.substringAfter(".method public static onSeek").substringBefore(".end method")
+        val castAt = onSeek.indexOf(smali("check-cast v4, $SKIP_STATE_CLASS;"))
+        assertTrue(castAt > 0, "onSeek no longer walks the states")
+        val armAt = onSeek.indexOf("->settleEndMs:J", castAt)
+        assertTrue(armAt > castAt, "the seek does not arm the gate")
+        assertTrue(onSeek.substring(castAt, armAt).contains("add-long v0, v7, v0"), "the gate is not armed at the target")
+    }
+
+    @Test
+    fun `evaluate and indexAt hide while the gate holds`() {
+        val engine = sponsorSkipSources()[SKIP_ENGINE_CLASS]!!
+        val evaluate = engine.substringAfter(".method private static evaluate").substringBefore(".end method")
+        val gate = evaluate.indexOf("->settleEndMs:J")
+        assertTrue(gate > 0, "evaluate ignores the gate")
+        assertTrue(evaluate.substring(gate).substringBefore("->segments:").contains(":hidden"), "an unsettled evaluate does not hide")
+        val button = sponsorSkipSources()[SKIP_BUTTON_CLASS]!!
+        val indexAt = button.substringAfter(".method public static indexAt").substringBefore(".end method")
+        assertTrue(indexAt.indexOf("->settleEndMs:J") > 0, "indexAt ignores the gate")
+    }
+
+    @Test
+    fun `a backward jump past the tolerance arms the gate`() {
+        val tick = sponsorSkipSources()[SKIP_ENGINE_CLASS]!!
+            .substringAfter(".method public static tick").substringBefore(".end method")
+        val jump = tick.indexOf("add-long v10, v3, v10")
+        assertTrue(jump > 0, "tick no longer forms position + tolerance")
+        assertTrue(tick.substring(jump).startsWith("add-long v10, v3, v10"), "unexpected jump arithmetic")
+        assertTrue(tick.contains("iput-wide v10, v14, " + SKIP_STATE_CLASS + "->settleEndMs:J"), "a backward jump does not arm")
+        assertTrue(Regex("""if-gez v\d+, :jumped""").containsMatchIn(tick.substring(jump)), "the arm is not behind a forward/equal branch")
+    }
 }

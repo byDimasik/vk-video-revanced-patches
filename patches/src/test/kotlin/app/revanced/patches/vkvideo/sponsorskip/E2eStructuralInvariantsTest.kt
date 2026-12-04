@@ -299,4 +299,108 @@ class E2eStructuralInvariantsTest {
             "rebind no longer re-applies the layer",
         )
     }
+
+    // ---- #105 transient untrustworthy position -------------------------------
+
+    private fun evaluate() = method(SKIP_ENGINE_CLASS, ".method private static evaluate", "evaluate()")
+    private fun indexAt() = method(SKIP_BUTTON_CLASS, ".method public static indexAt", "indexAt()")
+    private fun constructor() = method(SKIP_STATE_CLASS, ".method public constructor <init>", "constructor")
+
+    /** The gate read: `iget-wide` of the settle end, compared with the position. */
+    private fun gateRead(body: String, position: String): Int {
+        val read = body.indexOf(smali("iget-wide v10, p0, $SKIP_STATE_CLASS->settleEndMs:J"))
+        assertTrue(read >= 0, "the settle gate does not read the end")
+        assertTrue(
+            Regex("""iget-wide v10, p0, \Q${smali(SKIP_STATE_CLASS)}\E->settleEndMs:J\s+cmp-long v8, $position, v10\s+if-ltz v8, :\w+""")
+                .containsMatchIn(body),
+            "the position is not held against the settle end",
+        )
+        return read
+    }
+
+    @Test
+    fun `the constructor arms the settle gate at the tolerance`() {
+        val init = constructor()
+        assertTrue(
+            Regex("""const-wide/16 p1, 1500\s+iput-wide p1, p0, \Q${smali(SKIP_STATE_CLASS)}\E->settleEndMs:J""")
+                .containsMatchIn(init),
+            "a fresh state starts settled",
+        )
+        assertTrue(requiredFields.getValue(SKIP_STATE_CLASS).contains("settleEndMs"), "the field guard is gone")
+        assertTrue(
+            init.contains(smali("iput p1, p0, $SKIP_STATE_CLASS->settleTicks:I")),
+            "the settle budget is not initialised",
+        )
+    }
+
+    @Test
+    fun `the gate budget expires a paused player`() {
+        val evaluate = evaluate()
+        val hold = evaluate.substring(
+            Regex("(?m)^\\s*:gate_hold\\s*$").find(evaluate)!!.range.first,
+        ).substringBefore(Regex("(?m)^\\s*:gate_open\\s*$").find(evaluate)!!.value)
+        assertTrue(hold.contains(smali("->settleTicks:I")), "the held ticks are not counted")
+        assertTrue(hold.contains("add-int/lit8 v8, v8, 0x1"), "the held tick is not raised")
+        assertTrue(hold.contains("const/16 v10, 0x6") && hold.contains("if-lt v8, v10, :hidden"), "the budget never expires")
+        assertTrue(
+            Regex("""if-lt v8, v10, :hidden\s+const-wide/16 v10, 0x0\s+iput-wide v10, p0, \Q${smali(SKIP_STATE_CLASS)}\E->settleEndMs:J""")
+                .containsMatchIn(hold),
+            "an expired budget does not disarm the gate",
+        )
+    }
+
+    @Test
+    fun `a backward position jump past the tolerance arms the gate`() {
+        val tick = tick()
+        // Only an unchanged report may divert to :stalled; a changed one must reach
+        // the discontinuity check below.
+        assertTrue(tick.contains("if-eqz v2, :stalled"), "changed positions no longer reach the discontinuity check")
+        // (position + tolerance) compared against the last position: a jump only arms
+        // when that sum is below the last position (if-ltz branches away otherwise).
+        assertTrue(
+            Regex(
+                """const-wide/16 v10, 1500\s+add-long v10, v3, v10\s+cmp-long v2, v10, v6\s+if-gez v2, :jumped\s+iput-wide v10, v14, \Q${smali(SKIP_STATE_CLASS)}\E->settleEndMs:J\s+const/4 v2, 0x0\s+iput v2, v14, \Q${smali(SKIP_STATE_CLASS)}\E->settleTicks:I""",
+            ).containsMatchIn(tick),
+            "the backward jump no longer arms the settle gate",
+        )
+    }
+
+    @Test
+    fun `evaluate holds the chip while the position is inside the gate`() {
+        val evaluate = evaluate()
+        val gate = gateRead(evaluate, "v1")
+        assertTrue(gate < evaluate.indexOf(smali("->segments:")), "the gate runs after the scan")
+        // Holding is the shared :hidden arm, so no segment is matched or skipped.
+        val hold = evaluate.substring(gate).substringBefore(smali("->segments:"))
+        assertTrue(hold.contains(":hidden"), "the unsettled position does not hide")
+        assertTrue(
+            Regex(
+                """const-wide/16 v10, 0x0\s+iput-wide v10, p0, \Q${smali(SKIP_STATE_CLASS)}\E->settleEndMs:J""",
+            ).containsMatchIn(evaluate.substring(gate)),
+            "a passed position does not disarm the gate",
+        )
+    }
+
+    @Test
+    fun `indexAt refuses a label while the position is inside the gate`() {
+        val indexAt = indexAt()
+        val gate = gateRead(indexAt, "v2")
+        assertTrue(gate < indexAt.indexOf(smali("->segments:")), "the gate runs after the scan")
+        assertTrue(indexAt.contains("const/4 v0, -0x1"), "indexAt no longer defaults to no label")
+        assertTrue(indexAt.contains(":none"), "the unsettled position does not return no label")
+    }
+
+    @Test
+    fun `every seek arms the gate at its target before re-arming`() {
+        val onSeek = method(SKIP_ENGINE_CLASS, ".method public static onSeek", "onSeek()")
+        val castAt = onSeek.indexOf(smali("check-cast v4, $SKIP_STATE_CLASS;"))
+        assertTrue(castAt > 0, "the seek loop no longer walks states")
+        val armAt = onSeek.indexOf(smali("iput-wide v0, v4, $SKIP_STATE_CLASS->settleEndMs:J"), castAt)
+        assertTrue(armAt > castAt, "the seek does not arm the gate")
+        assertTrue(
+            onSeek.substring(castAt, armAt).contains("add-long v0, v7, v0"),
+            "the gate is not armed at the seek target",
+        )
+        assertTrue(onSeek.indexOf("->rearm(", armAt) > armAt, "the gate is armed after the re-arm")
+    }
 }
