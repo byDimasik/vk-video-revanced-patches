@@ -2194,17 +2194,23 @@ private fun skipEngineSmali(): String = """
         if-eqz v3, :hidden
         invoke-interface {v0}, Lp73/a;->getPosition()J
         move-result-wide v1
-        const-wide/16 v6, -0x1
-        cmp-long v3, v1, v6
-        if-nez v3, :have_pos
-        iget-wide v1, p0, $SKIP_STATE_CLASS->lastPosMs:J
-
-        :have_pos
+        # #105: the gate reads the RAW position, before the lastPos fallback below — an
+        # unavailable (-1) or stale-low report must never render through the fallback.
         # The settle gate: after a discontinuity the player can report a stale or ≈0
         # position for a few ticks. Hide until the position has verifiably moved past
         # the gate end; 0 is the disarmed end, so any position passes it. A paused
         # player never advances, so the gate also expires after a short tick budget.
         iget-wide v10, p0, $SKIP_STATE_CLASS->settleEndMs:J
+        # TEMP gate diagnostics: settle end, budget and the resolved raw position.
+        iget v9, p0, $SKIP_STATE_CLASS->settleTicks:I
+        const-string v12, "gt"
+        invoke-static {v12, v9}, $SKIP_ENGINE_CLASS;->logInt(Ljava/lang/String;I)V
+        const-string v9, "ge"
+        long-to-int v12, v10
+        invoke-static {v9, v12}, $SKIP_ENGINE_CLASS;->logInt(Ljava/lang/String;I)V
+        const-string v9, "ep"
+        long-to-int v12, v1
+        invoke-static {v9, v12}, $SKIP_ENGINE_CLASS;->logInt(Ljava/lang/String;I)V
         cmp-long v8, v1, v10
         if-ltz v8, :gate_hold
         const-wide/16 v10, 0x0
@@ -2223,6 +2229,12 @@ private fun skipEngineSmali(): String = """
         iput-wide v10, p0, $SKIP_STATE_CLASS->settleEndMs:J
 
         :gate_open
+        const-wide/16 v6, -0x1
+        cmp-long v3, v1, v6
+        if-nez v3, :have_pos
+        iget-wide v1, p0, $SKIP_STATE_CLASS->lastPosMs:J
+
+        :have_pos
         iget-object v3, p0, $SKIP_STATE_CLASS->segments:$SEGMENT_ARRAY
         array-length v4, v3
         iget-object v5, p0, $SKIP_STATE_CLASS->consumed:[Z
@@ -3669,6 +3681,10 @@ private fun skipButtonSmali(): String = """
         if-eqz v1, :none
         invoke-interface {v1}, Lp73/a;->getPosition()J
         move-result-wide v2
+        # #105: same raw-position gate as evaluate(), ahead of the fallback.
+        iget-wide v10, p0, $SKIP_STATE_CLASS->settleEndMs:J
+        cmp-long v8, v2, v10
+        if-ltz v8, :none
         const-wide/16 v4, -0x1
         cmp-long v6, v2, v4
         if-nez v6, :have
@@ -3677,10 +3693,6 @@ private fun skipButtonSmali(): String = """
         iget-wide v2, p0, $SKIP_STATE_CLASS->lastPosMs:J
 
         :have
-        # Same settle gate as evaluate(): an unsettled position cannot name a segment.
-        iget-wide v10, p0, $SKIP_STATE_CLASS->settleEndMs:J
-        cmp-long v8, v2, v10
-        if-ltz v8, :none
         iget-object v4, p0, $SKIP_STATE_CLASS->segments:$SEGMENT_ARRAY
         iget-object v5, p0, $SKIP_STATE_CLASS->consumed:[Z
         array-length v6, v4

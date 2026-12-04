@@ -315,9 +315,13 @@ class OwnershipTest {
                 return index(target, segments)
             }
 
-            /** evaluate()/indexAt() shape: hold while the position is inside the gate. */
-            fun index(pos: Long, segments: List<LongRange>): Int {
-                if (pos >= settleEndMs) {
+            /**
+             * evaluate()/indexAt() shape: the gate reads the RAW position (-1 = unavailable)
+             * and holds while it is inside it; only a trusted raw position may fall back to
+             * the remembered one.
+             */
+            fun index(raw: Long, segments: List<LongRange>, lastPos: Long = raw): Int {
+                if (raw >= settleEndMs) {
                     settleEndMs = 0
                     settleTicks = 0
                 } else {
@@ -329,6 +333,7 @@ class OwnershipTest {
                         return -1
                     }
                 }
+                val pos = if (raw == -1L) lastPos else raw
                 return segments.indexOfFirst { pos + 750 >= it.first && pos - 750 < it.last }
             }
         }
@@ -397,6 +402,29 @@ class OwnershipTest {
                 .containsMatchIn(ctor),
             "a fresh state no longer starts gated",
         )
+    }
+
+    @Test
+    fun `an unavailable position cannot render through the stale fallback`() {
+        val state = Settle.State()
+        // The player is trusted at 15s, then reports -1 while lastPos is still 15s.
+        assertEquals(0, state.index(15_000L, settleSegments), "the initial position is not rendered")
+        // Raw -1 inside a re-armed gate must hold even though the fallback would match.
+        state.seek(15_000L, settleSegments)
+        assertEquals(-1, state.index(-1L, settleSegments, lastPos = 15_000L), "a -1 raw position rendered")
+        // A trusted raw position opens the gate; raw -1 then resolves through lastPos.
+        assertEquals(0, state.index(16_600L, settleSegments, lastPos = 15_000L), "the resolved position is not rendered")
+        assertEquals(-1, state.index(-1L, settleSegments, lastPos = 15_000L), "raw -1 did not hold on an open gate")
+    }
+
+    @Test
+    fun `the gate runs before the lastPos fallback`() {
+        val engine = sponsorSkipSources()[SKIP_ENGINE_CLASS]!!
+        val evaluate = engine.substringAfter(".method private static evaluate").substringBefore(".end method")
+        assertTrue(evaluate.indexOf("->settleEndMs:J") < evaluate.indexOf("->lastPosMs:J"), "evaluate gates after the fallback")
+        val button = sponsorSkipSources()[SKIP_BUTTON_CLASS]!!
+        val indexAt = button.substringAfter(".method public static indexAt").substringBefore(".end method")
+        assertTrue(indexAt.indexOf("->settleEndMs:J") < indexAt.indexOf("->lastPosMs:J"), "indexAt gates after the fallback")
     }
 
     @Test

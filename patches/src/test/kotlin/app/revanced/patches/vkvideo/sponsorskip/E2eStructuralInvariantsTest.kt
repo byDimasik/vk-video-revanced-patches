@@ -310,11 +310,10 @@ class E2eStructuralInvariantsTest {
     private fun gateRead(body: String, position: String): Int {
         val read = body.indexOf(smali("iget-wide v10, p0, $SKIP_STATE_CLASS->settleEndMs:J"))
         assertTrue(read >= 0, "the settle gate does not read the end")
-        assertTrue(
-            Regex("""iget-wide v10, p0, \Q${smali(SKIP_STATE_CLASS)}\E->settleEndMs:J\s+cmp-long v8, $position, v10\s+if-ltz v8, :\w+""")
-                .containsMatchIn(body),
-            "the position is not held against the settle end",
-        )
+        val cmpat = body.indexOf("cmp-long v8, $position, v10", read)
+        assertTrue(cmpat > read && cmpat - read < 900, "the position is not compared against the settle end")
+        val hold = body.indexOf("if-ltz v8, :", cmpat)
+        assertTrue(hold > cmpat && hold - cmpat < 80, "the position is not held against the settle end")
         return read
     }
 
