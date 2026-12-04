@@ -2051,14 +2051,14 @@ private fun skipEngineSmali(): String = """
         const/4 v5, 0x1
         iget-wide v6, v14, $SKIP_STATE_CLASS->lastPosMs:J
         cmp-long v2, v3, v6
-        if-nez v2, :stalled
+        if-eqz v2, :stalled
         # A backward jump past the tolerance is a discontinuity (resume seek, autoskip
         # position lag, user scrub), not playback: arm the settle gate at the reported
         # position and let the chip wait until the position advances past it.
         const-wide/16 v10, $SETTLE_TOLERANCE_MS
         add-long v10, v3, v10
         cmp-long v2, v10, v6
-        if-ltz v2, :jumped
+        if-gez v2, :jumped
         iput-wide v10, v14, $SKIP_STATE_CLASS->settleEndMs:J
         const/4 v2, 0x0
         iput v2, v14, $SKIP_STATE_CLASS->settleTicks:I

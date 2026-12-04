@@ -430,6 +430,6 @@ class OwnershipTest {
         assertTrue(jump > 0, "tick no longer forms position + tolerance")
         assertTrue(tick.substring(jump).startsWith("add-long v10, v3, v10"), "unexpected jump arithmetic")
         assertTrue(tick.contains("iput-wide v10, v14, " + SKIP_STATE_CLASS + "->settleEndMs:J"), "a backward jump does not arm")
-        assertTrue(Regex("""if-ltz v\d+, :jumped""").containsMatchIn(tick.substring(jump)), "the arm is not behind a forward/equal branch")
+        assertTrue(Regex("""if-gez v\d+, :jumped""").containsMatchIn(tick.substring(jump)), "the arm is not behind a forward/equal branch")
     }
 }

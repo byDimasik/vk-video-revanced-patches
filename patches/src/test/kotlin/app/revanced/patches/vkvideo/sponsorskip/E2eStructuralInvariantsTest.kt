@@ -352,11 +352,14 @@ class E2eStructuralInvariantsTest {
     @Test
     fun `a backward position jump past the tolerance arms the gate`() {
         val tick = tick()
+        // Only an unchanged report may divert to :stalled; a changed one must reach
+        // the discontinuity check below.
+        assertTrue(tick.contains("if-eqz v2, :stalled"), "changed positions no longer reach the discontinuity check")
         // (position + tolerance) compared against the last position: a jump only arms
         // when that sum is below the last position (if-ltz branches away otherwise).
         assertTrue(
             Regex(
-                """const-wide/16 v10, 1500\s+add-long v10, v3, v10\s+cmp-long v2, v10, v6\s+if-ltz v2, :jumped\s+iput-wide v10, v14, \Q${smali(SKIP_STATE_CLASS)}\E->settleEndMs:J\s+const/4 v2, 0x0\s+iput v2, v14, \Q${smali(SKIP_STATE_CLASS)}\E->settleTicks:I""",
+                """const-wide/16 v10, 1500\s+add-long v10, v3, v10\s+cmp-long v2, v10, v6\s+if-gez v2, :jumped\s+iput-wide v10, v14, \Q${smali(SKIP_STATE_CLASS)}\E->settleEndMs:J\s+const/4 v2, 0x0\s+iput v2, v14, \Q${smali(SKIP_STATE_CLASS)}\E->settleTicks:I""",
             ).containsMatchIn(tick),
             "the backward jump no longer arms the settle gate",
         )
