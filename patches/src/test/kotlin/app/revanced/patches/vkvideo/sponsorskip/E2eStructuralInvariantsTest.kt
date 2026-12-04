@@ -341,9 +341,9 @@ class E2eStructuralInvariantsTest {
         ).substringBefore(Regex("(?m)^\\s*:gate_open\\s*$").find(evaluate)!!.value)
         assertTrue(hold.contains(smali("->settleTicks:I")), "the held ticks are not counted")
         assertTrue(hold.contains("add-int/lit8 v8, v8, 0x1"), "the held tick is not raised")
-        assertTrue(hold.contains("const/16 v10, 0x6") && hold.contains("if-ge v8, v10, :hidden"), "the budget never expires")
+        assertTrue(hold.contains("const/16 v10, 0x6") && hold.contains("if-lt v8, v10, :hidden"), "the budget never expires")
         assertTrue(
-            Regex("""if-ge v8, v10, :hidden\s+const-wide/16 v10, 0x0\s+iput-wide v10, p0, \Q${smali(SKIP_STATE_CLASS)}\E->settleEndMs:J""")
+            Regex("""if-lt v8, v10, :hidden\s+const-wide/16 v10, 0x0\s+iput-wide v10, p0, \Q${smali(SKIP_STATE_CLASS)}\E->settleEndMs:J""")
                 .containsMatchIn(hold),
             "an expired budget does not disarm the gate",
         )

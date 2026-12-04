@@ -2206,7 +2206,7 @@ private fun skipEngineSmali(): String = """
         # player never advances, so the gate also expires after a short tick budget.
         iget-wide v10, p0, $SKIP_STATE_CLASS->settleEndMs:J
         cmp-long v8, v1, v10
-        if-gez v8, :gate_hold
+        if-ltz v8, :gate_hold
         const-wide/16 v10, 0x0
         iput-wide v10, p0, $SKIP_STATE_CLASS->settleEndMs:J
         const/4 v8, 0x0
