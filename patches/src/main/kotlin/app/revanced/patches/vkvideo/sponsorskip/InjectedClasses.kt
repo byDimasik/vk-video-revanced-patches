@@ -3680,7 +3680,7 @@ private fun skipButtonSmali(): String = """
         # Same settle gate as evaluate(): an unsettled position cannot name a segment.
         iget-wide v10, p0, $SKIP_STATE_CLASS->settleEndMs:J
         cmp-long v8, v2, v10
-        if-gez v8, :none
+        if-ltz v8, :none
         iget-object v4, p0, $SKIP_STATE_CLASS->segments:$SEGMENT_ARRAY
         iget-object v5, p0, $SKIP_STATE_CLASS->consumed:[Z
         array-length v6, v4
