@@ -2218,7 +2218,7 @@ private fun skipEngineSmali(): String = """
         add-int/lit8 v8, v8, 0x1
         iput v8, p0, $SKIP_STATE_CLASS->settleTicks:I
         const/16 v10, 0x6
-        if-ge v8, v10, :hidden
+        if-lt v8, v10, :hidden
         const-wide/16 v10, 0x0
         iput-wide v10, p0, $SKIP_STATE_CLASS->settleEndMs:J
 
