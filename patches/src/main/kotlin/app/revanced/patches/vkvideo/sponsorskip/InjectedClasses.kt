@@ -62,6 +62,13 @@ private const val BUTTON_MARGIN_DP = 16
 private const val BUTTON_PAD_DP = 8
 
 /**
+ * Position jump tolerance, in ms, for the settle gate. A report closer than this
+ * to playback is trusted; the gate itself waits for the position to move this far
+ * past the discontinuity before the chip may render again.
+ */
+internal const val SETTLE_TOLERANCE_MS = 0x5dc
+
+/**
  * Injects the SponsorSkip extension classes into the app dex.
  *
  * Same contract as the settings injector: an existing descriptor is skipped, but
@@ -154,7 +161,7 @@ internal val requiredFields = mapOf(
     SKIP_STATE_CLASS to listOf(
         "view", "attachView", "button", "listener", "listenerView", "buttonView", "listenerContainer",
         "anchor", "bar", "anchorX", "anchorY", "lastIndex",
-        "lastToastMs", "lastPosMs", "stallTicks", "frozen",
+        "lastToastMs", "lastPosMs", "settleEndMs", "settleTicks", "stallTicks", "frozen",
         "lastChangeMs", "emptyUntil", "deadTicks", "chipTicks", "detached", "seenPos", "video",
     ),
     PLAYED_SECTIONS_CLASS to listOf("strength", "track", "fractionEnd"),
@@ -750,6 +757,8 @@ private fun skipStateSmali(): String = """
     .field public lastIndex:I
     .field public lastToastMs:J
     .field public lastPosMs:J
+    .field public settleEndMs:J
+    .field public settleTicks:I
     .field public lastChangeMs:J
     .field public emptyUntil:J
     .field public stallTicks:I
@@ -774,7 +783,10 @@ private fun skipStateSmali(): String = """
         iput-wide p1, p0, $SKIP_STATE_CLASS->lastPosMs:J
         iput-wide p1, p0, $SKIP_STATE_CLASS->lastChangeMs:J
         iput-wide p1, p0, $SKIP_STATE_CLASS->emptyUntil:J
+        const-wide/16 p1, $SETTLE_TOLERANCE_MS
+        iput-wide p1, p0, $SKIP_STATE_CLASS->settleEndMs:J
         const/4 p1, 0x0
+        iput p1, p0, $SKIP_STATE_CLASS->settleTicks:I
         iput p1, p0, $SKIP_STATE_CLASS->stallTicks:I
         iput p1, p0, $SKIP_STATE_CLASS->deadTicks:I
         iput p1, p0, $SKIP_STATE_CLASS->chipTicks:I
@@ -2040,6 +2052,18 @@ private fun skipEngineSmali(): String = """
         iget-wide v6, v14, $SKIP_STATE_CLASS->lastPosMs:J
         cmp-long v2, v3, v6
         if-nez v2, :stalled
+        # A backward jump past the tolerance is a discontinuity (resume seek, autoskip
+        # position lag, user scrub), not playback: arm the settle gate at the reported
+        # position and let the chip wait until the position advances past it.
+        const-wide/16 v10, $SETTLE_TOLERANCE_MS
+        add-long v10, v3, v10
+        cmp-long v2, v10, v6
+        if-ltz v2, :jumped
+        iput-wide v10, v14, $SKIP_STATE_CLASS->settleEndMs:J
+        const/4 v2, 0x0
+        iput v2, v14, $SKIP_STATE_CLASS->settleTicks:I
+
+        :jumped
         iput-wide v3, v14, $SKIP_STATE_CLASS->lastPosMs:J
         iput-wide v8, v14, $SKIP_STATE_CLASS->lastChangeMs:J
         const/4 v2, 0x0
@@ -2176,6 +2200,29 @@ private fun skipEngineSmali(): String = """
         iget-wide v1, p0, $SKIP_STATE_CLASS->lastPosMs:J
 
         :have_pos
+        # The settle gate: after a discontinuity the player can report a stale or ≈0
+        # position for a few ticks. Hide until the position has verifiably moved past
+        # the gate end; 0 is the disarmed end, so any position passes it. A paused
+        # player never advances, so the gate also expires after a short tick budget.
+        iget-wide v10, p0, $SKIP_STATE_CLASS->settleEndMs:J
+        cmp-long v8, v1, v10
+        if-gez v8, :gate_hold
+        const-wide/16 v10, 0x0
+        iput-wide v10, p0, $SKIP_STATE_CLASS->settleEndMs:J
+        const/4 v8, 0x0
+        iput v8, p0, $SKIP_STATE_CLASS->settleTicks:I
+        goto :gate_open
+
+        :gate_hold
+        iget v8, p0, $SKIP_STATE_CLASS->settleTicks:I
+        add-int/lit8 v8, v8, 0x1
+        iput v8, p0, $SKIP_STATE_CLASS->settleTicks:I
+        const/16 v10, 0x6
+        if-ge v8, v10, :hidden
+        const-wide/16 v10, 0x0
+        iput-wide v10, p0, $SKIP_STATE_CLASS->settleEndMs:J
+
+        :gate_open
         iget-object v3, p0, $SKIP_STATE_CLASS->segments:$SEGMENT_ARRAY
         array-length v4, v3
         iget-object v5, p0, $SKIP_STATE_CLASS->consumed:[Z
@@ -2290,6 +2337,12 @@ private fun skipEngineSmali(): String = """
         invoke-interface {v3}, Ljava/util/Iterator;->next()Ljava/lang/Object;
         move-result-object v4
         check-cast v4, $SKIP_STATE_CLASS;
+        # Every seek is a position discontinuity: arm the settle gate at its target.
+        const-wide/16 v0, $SETTLE_TOLERANCE_MS
+        add-long v0, v7, v0
+        iput-wide v0, v4, $SKIP_STATE_CLASS->settleEndMs:J
+        const/4 v0, 0x0
+        iput v0, v4, $SKIP_STATE_CLASS->settleTicks:I
         invoke-static {v4, v7, v8}, $SKIP_ENGINE_CLASS;->rearm($SKIP_STATE_CLASS;J)V
         invoke-static {v4}, $SKIP_ENGINE_CLASS;->evaluate($SKIP_STATE_CLASS;)I
         move-result v5
@@ -3624,6 +3677,10 @@ private fun skipButtonSmali(): String = """
         iget-wide v2, p0, $SKIP_STATE_CLASS->lastPosMs:J
 
         :have
+        # Same settle gate as evaluate(): an unsettled position cannot name a segment.
+        iget-wide v10, p0, $SKIP_STATE_CLASS->settleEndMs:J
+        cmp-long v8, v2, v10
+        if-gez v8, :none
         iget-object v4, p0, $SKIP_STATE_CLASS->segments:$SEGMENT_ARRAY
         iget-object v5, p0, $SKIP_STATE_CLASS->consumed:[Z
         array-length v6, v4
