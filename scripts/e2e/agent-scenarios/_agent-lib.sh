@@ -230,42 +230,129 @@ open_video() {
     sleep 3
 }
 
-CHANNEL_MARKER="${E2E_CHANNEL:-Артемий Лебедев}"
+# Channel labels the segment-bearing cards are tagged with. The Лебедев channel
+# shows as "LABELCOM" on its cards; page/older builds may use the proper name.
+CHANNEL_MARKERS="${E2E_CHANNEL:-LABELCOM Артемий Лебедев}"
 
-# Tap the title of the card owned by <channel>: the channel label marks the card,
-# the next titleView below it is its video.
+# Tap the title of the card owned by one of $CHANNEL_MARKERS: the channel label
+# marks the card, the next titleView below it is its video.
 tap_channel_card() {
-    local cy xy
-    cy="$(grep -F "text=\"$1\"" "$UI_FILE" | bounds_center | awk '{print $2; exit}')"
-    [[ -n "$cy" ]] || return 1
-    xy="$(grep -F 'id/titleView"' "$UI_FILE" \
-        | sed -nE 's/.*bounds="\[([0-9]+),([0-9]+)\]\[([0-9]+),([0-9]+)\]".*/\1 \2 \3 \4/p' \
-        | awk -v top="$cy" 'NF == 4 { cy = ($2 + $4) / 2; if (cy > top && cy < top + 700) { printf "%d %d\n", ($1 + $3) / 2, cy; exit } }')"
+    local marker cy xy
+    for marker in $CHANNEL_MARKERS; do
+        cy="$(grep -F "text=\"$marker" "$UI_FILE" | bounds_center | awk '{print $2; exit}')"
+        [[ -n "$cy" ]] || continue
+        xy="$(grep -F 'id/titleView"' "$UI_FILE" \
+            | sed -nE 's/.*bounds="\[([0-9]+),([0-9]+)\]\[([0-9]+),([0-9]+)\]".*/\1 \2 \3 \4/p' \
+            | awk -v top="$cy" 'NF == 4 { cy = ($2 + $4) / 2; if (cy > top && cy < top + 700) { printf "%d %d\n", ($1 + $3) / 2, cy; exit } }')"
+        [[ -n "$xy" ]] || continue
+        # shellcheck disable=SC2086
+        adb_dev shell input tap $xy
+        return 0
+    done
+    return 1
+}
+
+# Sponsor segments come from the video's official episodes (chapter marks) and
+# only the Лебедев channel carries them, so the staging has to land on one of
+# that channel's clips. Episode marks rarely start at 0, so after opening a clip
+# the driver also scrubs the timeline: a chip is a mark whose category is set to
+# "show button", and the scrub stops on the first one it lands in.
+#
+# Search is the primary route (the feed is shuffled and may not show the channel
+# at all); scrolling the feed cards is the fallback.
+open_segmented_video() {
+    local attempt
+    for attempt in 1 2; do
+        search_results || break
+        local card
+        for card in 1 2 3 4 5; do
+            dump_ui || die "uiautomator dump failed in the search results"
+            if ! tap_result_card "$card"; then break; fi
+            if wait_for_rid touchable_seek_zone 20; then
+                if wait_for_chip 12 || scrub_for_chip; then return 0; fi
+                log "result $card has no chip; back to the results"
+                adb_dev shell input keyevent KEYCODE_BACK
+                sleep 3
+                dump_ui || true
+            else
+                log "result $card did not open a player"
+            fi
+        done
+    done
+    feed_segmented_video
+}
+
+# Type the search term into the app search and wait for a result list.
+search_results() {
+    local attempt
+    for attempt in 1 2 3; do
+        open_feed
+        adb_dev shell input tap 990 144
+        sleep 3
+        adb_dev shell input text "labelcom"
+        sleep 2
+        adb_dev shell input keyevent 66
+        sleep 6
+        dump_ui || return 1
+        if grep -qE 'id/(title|titleView)"' "$UI_FILE"; then return 0; fi
+        log "search produced no results (attempt $attempt)"
+    done
+    return 1
+}
+
+# Tap the nth title in the result list (n is 1-based).
+tap_result_card() {
+    local n="$1" xy
+    xy="$(grep -E 'id/(title|titleView)"' "$UI_FILE" | sed -n "${n}p" \
+        | sed -nE 's/.*bounds="\[([0-9]+),([0-9]+)\]\[([0-9]+),([0-9]+)\].*/\1 \2 \3 \4/p' \
+        | awk 'NF == 4 { printf "%d %d\n", ($1 + $3) / 2, ($2 + $4) / 2 }')"
     [[ -n "$xy" ]] || return 1
     # shellcheck disable=SC2086
     adb_dev shell input tap $xy
 }
 
-# Sponsor segments are only derived for the Лебедев channel, so the scenario has
-# to reach one of its cards, not any feed card. Scroll until its card is up, open
-# it, and retry inside the channel when a clip has no integration.
-open_segmented_video() {
+# Fallback: scroll the feed for a card of the channel and open it.
+feed_segmented_video() {
     local attempt swipe
-    for attempt in 1 2 3 4; do
+    for attempt in 1 2 3; do
         open_feed
-        for swipe in 1 2 3 4 5 6; do
+        for swipe in 1 2 3 4 5 6 7 8; do
             dump_ui || die "uiautomator dump failed while looking for a segmented video"
-            if tap_channel_card "$CHANNEL_MARKER"; then break; fi
+            if tap_channel_card; then
+                if wait_for_rid touchable_seek_zone 20; then
+                    if wait_for_chip 12 || scrub_for_chip; then return 0; fi
+                    log "clip has no chip; back and continue (attempt $attempt)"
+                    adb_dev shell input keyevent KEYCODE_BACK
+                    sleep 2
+                    dump_ui || true
+                fi
+            fi
             adb_dev shell input swipe 540 1700 540 800 250
             sleep 2
         done
-        wait_for_rid playerContainer 25 || { log "card did not open (attempt $attempt)"; continue; }
-        if wait_for_chip 12; then return 0; fi
-        log "opened a clip without a segment; back and retry"
-        adb_dev shell input keyevent KEYCODE_BACK
-        sleep 2
+        log "no segmented video on this feed pass (attempt $attempt)"
     done
-    die "no segmented ${CHANNEL_MARKER} video after 4 attempts"
+    skip "no video with a sponsor mark found (search and feed); the channel may have no marked episode up"
+}
+
+# Scrub the player timeline in steps and stop at the first chip. The video page
+# is detected by the seek zone id (the feed has none, and playerContainer also
+# exists for the mini player).
+scrub_for_chip() {
+    local pct zone_y width x
+    for pct in 12 25 40 55 70 85 95 5; do
+        dump_ui || return 1
+        zone_y="$(grep -F 'id/touchable_seek_zone"' "$UI_FILE" | bounds_center | awk '{print $2; exit}')"
+        [[ -n "$zone_y" ]] || return 1
+        width="$(adb_dev shell wm size 2>/dev/null | grep -oE '[0-9]+x[0-9]+' | cut -dx -f1 | head -1)"
+        width="${width:-1080}"
+        x=$(( pct * width / 100 ))
+        adb_dev shell input tap "$x" "$zone_y"
+        sleep 2
+        dump_ui || true
+        chip_present && return 0
+    done
+    return 1
 }
 
 # ---- assertions / brief --------------------------------------------------
