@@ -14,9 +14,16 @@
 #                     --target-version TV --previous-version PV
 #
 # --previous-version defaults to 0.0.0 (first versioned release).
+
+# --allow-equal permits the semver core to equal the previous version instead of
+# requiring a strict bump. The release workflow passes it ONLY on the legacy
+# baseline path (no versioned release exists yet, comparison against the mutable
+# rolling 'main' bundle): a versioned-vs-versioned release always requires a
+# real bump.
 set -euo pipefail
 
 tag="" bundle_version="" gradle_version="" target_version="" previous_version="0.0.0"
+allow_equal=0
 
 die() { echo "FAIL: $*" >&2; exit 1; }
 
@@ -27,6 +34,7 @@ while [ $# -gt 0 ]; do
     --gradle-version) gradle_version="${2:-}"; shift 2 ;;
     --target-version) target_version="${2:-}"; shift 2 ;;
     --previous-version) previous_version="${2:-}"; shift 2 ;;
+    --allow-equal) allow_equal=1; shift 1 ;;
     *) die "unknown argument: $1" ;;
   esac
 done
@@ -52,15 +60,18 @@ expected="${gradle_version}+vkvideo.${target_version}"
 [ "$app_version" = "$target_version" ] || die "tag app version '$app_version' != version.mk TARGET_VERSION '$target_version'"
 
 # (b) strict semver-core bump vs. the previous release
+export ALLOW_EQUAL
 if ! python3 - "$core" "$previous_version" <<'PY'
+import os
 import sys
 def t(v):
     return tuple(int(x) for x in v.split(".")[:3])
 cur, prev = t(sys.argv[1]), t(sys.argv[2])
-sys.exit(0 if cur > prev else 1)
+sys.exit(0 if cur > prev or (os.environ.get("ALLOW_EQUAL") == "1" and cur == prev) else 1)
 PY
 then
   die "bundle version '$core' is not strictly greater than the previous release '$previous_version'"
 fi
+[ "$allow_equal" = "1" ] && echo "note: equal core accepted via --allow-equal (legacy baseline)" || true
 
 echo "OK: $tag (previous $previous_version)"
