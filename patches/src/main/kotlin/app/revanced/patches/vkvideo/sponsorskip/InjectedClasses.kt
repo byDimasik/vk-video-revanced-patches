@@ -2055,6 +2055,8 @@ private fun skipEngineSmali(): String = """
         # A backward jump past the tolerance is a discontinuity (resume seek, autoskip
         # position lag, user scrub), not playback: arm the settle gate at the reported
         # position and let the chip wait until the position advances past it.
+        # Only a jump arms: equal, forward and within-tolerance reports skip the arm
+        # (their sum is at or above lastPosMs, so if-gez = at/above zero branches away).
         const-wide/16 v10, $SETTLE_TOLERANCE_MS
         add-long v10, v3, v10
         cmp-long v2, v10, v6
@@ -2201,6 +2203,11 @@ private fun skipEngineSmali(): String = """
         # the gate end; 0 is the disarmed end, so any position passes it. A paused
         # player never advances, so the gate also expires after a short tick budget.
         iget-wide v10, p0, $SKIP_STATE_CLASS->settleEndMs:J
+        # A disarmed gate (end 0) holds nothing; an armed one holds every report
+        # below its end, raw -1 included. if-ltz is "below" — at/above falls through.
+        const-wide/16 v12, 0x0
+        cmp-long v8, v10, v12
+        if-eqz v8, :gate_open
         # TEMP gate diagnostics: settle end, budget and the resolved raw position.
         iget v9, p0, $SKIP_STATE_CLASS->settleTicks:I
         const-string v12, "gt"
