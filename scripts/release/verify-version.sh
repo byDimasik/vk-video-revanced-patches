@@ -34,7 +34,7 @@ while [ $# -gt 0 ]; do
     --gradle-version) gradle_version="${2:-}"; shift 2 ;;
     --target-version) target_version="${2:-}"; shift 2 ;;
     --previous-version) previous_version="${2:-}"; shift 2 ;;
-    --allow-equal) allow_equal=1; shift 1 ;;
+    --allow-equal) allow_equal=1; export ALLOW_EQUAL=1; shift 1 ;;
     *) die "unknown argument: $1" ;;
   esac
 done
@@ -60,7 +60,7 @@ expected="${gradle_version}+vkvideo.${target_version}"
 [ "$app_version" = "$target_version" ] || die "tag app version '$app_version' != version.mk TARGET_VERSION '$target_version'"
 
 # (b) strict semver-core bump vs. the previous release
-export ALLOW_EQUAL
+export ALLOW_EQUAL="${ALLOW_EQUAL:-0}"
 if ! python3 - "$core" "$previous_version" <<'PY'
 import os
 import sys
