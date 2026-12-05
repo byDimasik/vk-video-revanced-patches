@@ -22,7 +22,7 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/_agent-lib.sh"
 agent_init seekbar-bands "$@"
 
 agent_brief_begin
-agent_check band-presence "the seekbar under the player" "one band per segment (chip count), each starting and ending inside the track" "bands missing, floating outside the track, or a count that disagrees with the chips"
+agent_check band-presence "the seekbar under the player" "one band per segment of the video, each starting and ending inside the track" "bands missing, floating outside the track, or a band count that disagrees with the video's segments"
 agent_check colour-by-category "band tints against their segment category" "distinct category colours, translucent enough to read the track through them" "one uniform tint for all categories, opaque bands, or the played/unplayed colours inverted"
 agent_check overlap "two overlapping segments, if the video has them" "a longer band spans the overlap instead of two separate blocks" "two blocks double-painted, or a gap in the overlap"
 agent_check progress-fill "a played-through band" "the played portion is legible over the tint (fill and band do not cancel each other)" "band invisible once played, or fill hidden"
@@ -31,21 +31,38 @@ agent_brief_end
 if [[ "$E2E_DRY_RUN" == "1" ]]; then
     dry_step "launch, scroll the feed to a segment-channel card, open it, wait for a chip (segments present)"
     dry_step "wait for seek_bar_view, screenshot the seekbar"
-    dry_step "scrub 30 s forward, screenshot the played-band state"
+    dry_step "scrub forward ~30% (the position must advance), screenshot the played-band state"
     dry_step "switch to another app and back, screenshot again (survive resize)"
     dry_step "force-stop + KEYCODE_SLEEP"
     exit 0
 fi
 
 open_segmented_video
-wait_for_chip 25 || die "no chip; pick a video with sponsor segments"
-wait_for_rid seek_bar_view 20 || die "page seekbar never appeared"
+wait_for_chip 25 || fatal "no chip; pick a video with sponsor segments"
+wait_for_rid seek_bar_view 20 || fatal "page seekbar never appeared"
 sleep 2
 screenshot 1-bands
 
-# Play a little so at least one band is partially played.
-adb_dev shell input swipe 540 1500 540 1500 100
-sleep 6
+# Scrub forward so at least one band is partially played, and prove the position
+# actually moved: a paused/no-op touch would otherwise leave 2-played identical to
+# 1-bands while the brief still asks for a played-through band.
+P0="$(media_position_ms || true)"
+zone_y="$(grep -F 'id/touchable_seek_zone"' "$UI_FILE" | bounds_center | awk '{print $2; exit}' || true)"
+width="$(adb_dev shell wm size 2>/dev/null | grep -oE '[0-9]+x[0-9]+' | cut -dx -f1 | head -1 || true)"
+width="${width:-1080}"
+if [[ -n "$zone_y" ]]; then
+    adb_dev shell input tap $(( width * 35 / 100 )) "$zone_y"
+    sleep 3
+    P1="$(media_position_ms || true)"
+    if [[ -n "$P0" && -n "$P1" ]] && (( P1 > P0 )); then
+        ok "position advanced for the played-band frame (${P0} -> ${P1} ms)"
+    else
+        bad "position did not advance for the played-band frame (${P0:-?} -> ${P1:-?} ms)"
+    fi
+else
+    bad "seek zone not found for the played-band scrub"
+fi
+sleep 2
 screenshot 2-played
 
 # App switch + return: the overlay relayout path (surface swap) must re-attach.
@@ -59,6 +76,6 @@ screenshot 3-after-return
 
 dump_ui
 COUNT="$(chip_count)"
-[[ "$COUNT" -ge 1 ]] && ok "chip count $COUNT with bands on screen" || bad "chip vanished before the band judgment"
+[[ "$COUNT" -ge 1 ]] && ok "segments still staged ($COUNT chip(s)) for the band judgment" || bad "chip vanished before the band judgment"
 
 agent_summary
