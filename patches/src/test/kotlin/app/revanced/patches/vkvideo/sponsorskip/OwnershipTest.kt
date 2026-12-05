@@ -321,16 +321,20 @@ class OwnershipTest {
              * the remembered one.
              */
             fun index(raw: Long, segments: List<LongRange>, lastPos: Long = raw): Int {
-                if (raw >= settleEndMs) {
-                    settleEndMs = 0
-                    settleTicks = 0
-                } else {
-                    settleTicks++
-                    if (settleTicks >= BUDGET) {
-                        // A paused player never advances: the budget disarms the gate.
+                // Only an armed end holds anything; a disarmed (0) gate passes straight
+                // through, so a transient -1 falls back instead of hiding an idle chip.
+                if (settleEndMs != 0L) {
+                    if (raw >= settleEndMs) {
                         settleEndMs = 0
+                        settleTicks = 0
                     } else {
-                        return -1
+                        settleTicks++
+                        if (settleTicks >= BUDGET) {
+                            // A paused player never advances: the budget disarms the gate.
+                            settleEndMs = 0
+                        } else {
+                            return -1
+                        }
                     }
                 }
                 val pos = if (raw == -1L) lastPos else raw
@@ -414,7 +418,19 @@ class OwnershipTest {
         assertEquals(-1, state.index(-1L, settleSegments, lastPos = 15_000L), "a -1 raw position rendered")
         // A trusted raw position opens the gate; raw -1 then resolves through lastPos.
         assertEquals(0, state.index(16_600L, settleSegments, lastPos = 15_000L), "the resolved position is not rendered")
-        assertEquals(-1, state.index(-1L, settleSegments, lastPos = 15_000L), "raw -1 did not hold on an open gate")
+        assertEquals(0, state.index(-1L, settleSegments, lastPos = 15_000L), "raw -1 hid an idle gate instead of falling back")
+    }
+
+    @Test
+    fun `only a backward jump past the tolerance arms the gate`() {
+        // Truth table of the tick() discontinuity check: raw vs lastPos at 1500ms tolerance.
+        fun arms(raw: Long, last: Long) = raw != last && raw + 1500 < last
+        assertTrue(arms(0, 40_000), "a resume-zero jump must arm")
+        assertTrue(arms(38_000, 40_000), "a scrub past the tolerance must arm")
+        assertFalse(arms(40_000, 40_000), "an equal report must not re-arm")
+        assertFalse(arms(42_000, 40_000), "a forward report must not arm")
+        assertFalse(arms(39_900, 40_000), "a within-tolerance report must not arm")
+        assertFalse(arms(0, 0), "a zero/zero report must not arm")
     }
 
     @Test
@@ -458,6 +474,6 @@ class OwnershipTest {
         assertTrue(jump > 0, "tick no longer forms position + tolerance")
         assertTrue(tick.substring(jump).startsWith("add-long v10, v3, v10"), "unexpected jump arithmetic")
         assertTrue(tick.contains("iput-wide v10, v14, " + SKIP_STATE_CLASS + "->settleEndMs:J"), "a backward jump does not arm")
-        assertTrue(Regex("""if-gez v\d+, :jumped""").containsMatchIn(tick.substring(jump)), "the arm is not behind a forward/equal branch")
+        assertTrue(Regex("""if-gez v\d+, :jumped""").containsMatchIn(tick.substring(jump)), "the arm is not behind a forward/equal skip")
     }
 }
