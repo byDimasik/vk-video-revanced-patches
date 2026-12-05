@@ -3688,10 +3688,16 @@ private fun skipButtonSmali(): String = """
         if-eqz v1, :none
         invoke-interface {v1}, Lp73/a;->getPosition()J
         move-result-wide v2
-        # #105: same raw-position gate as evaluate(), ahead of the fallback.
+        # #105: same raw-position gate as evaluate(), ahead of the fallback. An armed
+        # gate refuses below its end (raw -1 included); a disarmed one (end 0) passes.
         iget-wide v10, p0, $SKIP_STATE_CLASS->settleEndMs:J
+        const-wide/16 v4, 0x0
+        cmp-long v8, v10, v4
+        if-eqz v8, :gate_open
         cmp-long v8, v2, v10
         if-ltz v8, :none
+
+        :gate_open
         const-wide/16 v4, -0x1
         cmp-long v6, v2, v4
         if-nez v6, :have
