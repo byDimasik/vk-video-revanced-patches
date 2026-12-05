@@ -111,6 +111,11 @@ class RealApkSponsorSkipSettingsTest {
             "Lcom/vk/core/view/components/cell/VkCell${'$'}Middle${'$'}c;", "I",
         ), "Lcom/vk/core/view/components/cell/VkCell${'$'}Middle${'$'}b;")
         val dialog = resolveDialogApi(context.classDefs.toList())
+        // The narrowed preference listener must be used, not the plain bridge: only it
+        // lets the tap index be observed after dismissal.
+        assertEquals("Landroidx/preference/c${'$'}a;", dialog.itemsListenerType, "narrowed items listener")
+        assertNotNull(dialog.listenerIndexField, "the listener's index field must be resolved")
+        assertEquals("Landroidx/preference/c;", dialog.listenerArg, "the listener's host type")
         assertResolves(dialog.builder, "<init>", listOf("Landroid/content/Context;"), "V")
         assertResolves(dialog.builder, dialog.titleMethod, listOf("Ljava/lang/CharSequence;"), dialog.titleReturn)
         assertResolves(dialog.itemsOwner, dialog.itemsMethod, listOf(

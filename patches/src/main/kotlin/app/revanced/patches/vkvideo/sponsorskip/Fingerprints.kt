@@ -8,9 +8,8 @@ internal const val VIDEO_FILE_TYPE = "Lcom/vk/dto/common/VideoFile;"
 internal const val VIDEO_TEXTURE_VIEW_TYPE =
     "Lcom/vk/libvideo/design/view/videotexture/VideoTextureView;"
 
-/** The two implementations the app always ships; the interface itself is resolved from them. */
+/** The real implementation the app always ships; the stub and the interface are resolved from it. */
 private const val REAL_AUTO_PLAY = "Lcom/vk/libvideo/autoplay/VideoAutoPlay;"
-private const val EMPTY_AUTO_PLAY = "Lcom/vk/libvideo/autoplay/e;"
 
 /**
  * The `VideoAutoPlay` interface and its seek method. Neither the interface name
@@ -46,34 +45,69 @@ private fun resolveSeek(controller: ClassDef, real: ClassDef): String? {
 }
 
 /**
- * Resolves the controller from the methods the real player and the empty stub
- * share: the `VideoFile` handoff and `release()`. Only one interface carries both.
+ * Whether [def] is the empty player stub: it implements [controller] and implements both
+ * of its contract methods as bare bodies in a minimal frame — the `VideoFile` handoff
+ * only stores the video, `release()` returns immediately. The real player keeps full
+ * bodies there, so the shape (not the class name) discriminates them.
+ */
+private fun isAutoPlayStub(def: ClassDef, controller: ClassDef): Boolean {
+    fun bare(method: com.android.tools.smali.dexlib2.iface.Method): Boolean {
+        val impl = method.implementation ?: return false
+        if (impl.registerCount > 2) return false
+        val instructions = impl.instructions.toList()
+        return instructions.isNotEmpty() &&
+            instructions.all { it.opcode == Opcode.RETURN_VOID || it.opcode == Opcode.IPUT_OBJECT } &&
+            instructions.count { it.opcode == Opcode.IPUT_OBJECT } <= 1
+    }
+    val handoffName = controller.methods.firstOrNull {
+        it.parameterTypes.map(CharSequence::toString) == listOf(VIDEO_FILE_TYPE) &&
+            it.returnType.toString() == "V"
+    }?.name ?: return false
+    val stored = def.methods.firstOrNull {
+        it.name == handoffName && it.parameterTypes.map(CharSequence::toString) == listOf(VIDEO_FILE_TYPE) &&
+            it.returnType.toString() == "V"
+    } ?: return false
+    val release = def.methods.firstOrNull {
+        it.name == "release" && it.parameterTypes.isEmpty() && it.returnType.toString() == "V"
+    } ?: return false
+    return def.interfaces.any { it.toString() == controller.type.toString() } && bare(stored) && bare(release)
+}
+
+/**
+ * Resolves the controller interface from the real player itself: exactly one of its
+ * interfaces declares both the `VideoFile` handoff and `release()`, and exactly one
+ * other implementer must be the empty stub (see [isAutoPlayStub]). The stub's class
+ * name is never used: it moved from `e` to `y` in 2.0 and `e` is now an unrelated
+ * `Function1`, which also kills the old shared-interface intersection with the stub.
  */
 internal fun resolveAutoPlayApi(classes: List<ClassDef>): AutoPlayApi {
     val real = classes.firstOrNull { it.type.toString() == REAL_AUTO_PLAY }
         ?: error("autoplay: $REAL_AUTO_PLAY not found")
-    val empty = classes.firstOrNull { it.type.toString() == EMPTY_AUTO_PLAY }
-        ?: error("autoplay: $EMPTY_AUTO_PLAY not found")
 
-    val matches = real.interfaces
-        .filter { iface -> empty.interfaces.any { it.toString() == iface.toString() } }
-        .mapNotNull { iface ->
-            val def = classes.firstOrNull { it.type.toString() == iface.toString() } ?: return@mapNotNull null
-            val isController = def.methods.any {
-                it.parameterTypes.map(CharSequence::toString) == listOf(VIDEO_FILE_TYPE) &&
-                    it.returnType.toString() == "V"
-            } && def.methods.any {
-                it.name == "release" && it.parameterTypes.isEmpty() && it.returnType.toString() == "V"
-            }
-            if (!isController) return@mapNotNull null
-            val seek = resolveSeek(def, real) ?: return@mapNotNull null
-            AutoPlayApi(iface, seek)
+    val controllers = real.interfaces.mapNotNull { iface ->
+        val def = classes.firstOrNull { it.type.toString() == iface.toString() } ?: return@mapNotNull null
+        val isController = def.methods.any {
+            it.parameterTypes.map(CharSequence::toString) == listOf(VIDEO_FILE_TYPE) &&
+                it.returnType.toString() == "V"
+        } && def.methods.any {
+            it.name == "release" && it.parameterTypes.isEmpty() && it.returnType.toString() == "V"
         }
-
-    check(matches.size == 1) {
-        "autoplay: expected one controller interface implementing $VIDEO_FILE_TYPE and release()V, found $matches"
+        if (isController) def else null
     }
-    return matches.single()
+
+    check(controllers.size == 1) {
+        "autoplay: expected one controller interface implementing $VIDEO_FILE_TYPE and release()V, found ${controllers.map { it.type }}"
+    }
+    val controller = controllers.single()
+
+    val stubs = classes.filter { it.type.toString() != REAL_AUTO_PLAY && isAutoPlayStub(it, controller) }
+    check(stubs.size == 1) {
+        "autoplay: expected one empty stub implementing ${controller.type}, found ${stubs.map { it.type }}"
+    }
+
+    val seek = resolveSeek(controller, real)
+        ?: error("autoplay: no goto seek in ${controller.type}")
+    return AutoPlayApi(controller.type.toString(), seek)
 }
 
 /**
