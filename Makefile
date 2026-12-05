@@ -1,4 +1,4 @@
-.PHONY: all build test test-e2e test-e2e-static e2e-cold-launch e2e-install-login check fetch-apk rvp clean
+.PHONY: all build test test-e2e test-e2e-static test-release-scripts e2e-cold-launch e2e-install-login check fetch-apk rvp clean
 
 all: build
 
@@ -24,6 +24,10 @@ e2e-install-login:
 
 check:
 	./gradlew check
+
+# Version-discipline unit tests for the tagged release workflow.
+test-release-scripts:
+	bash scripts/release/tests/verify-version-test.sh
 
 fetch-apk:
 	./scripts/fetch-apk.sh

@@ -11,6 +11,15 @@ permissions:
   packages: read
 
 jobs:
+  release-scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Test release version discipline
+        run: make test-release-scripts
+
   build-and-check:
     runs-on: ubuntu-latest
     steps:
