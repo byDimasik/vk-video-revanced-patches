@@ -1,0 +1,59 @@
+# Pinned discriminators for the redesign probe (#100 phase 2).
+# One row per anchor a patch depends on. Columns, TAB-separated:
+#   patch   kind   value   expected
+# kind: rid (resource name), rid-id (numeric id only), layout (layout resource
+# name), class (type descriptor), string (smali literal), lib (zip entry),
+# manifest (grep expression against the manifest dump).
+# expected: the 1.171 id for rid/layout rows (empty otherwise), the 1.171 hash
+# for lib rows.
+#
+# Status rules: exact match = survived; name found with another id = drifted;
+# name gone = vanished. A drifted or vanished row is a porting ticket, not a
+# failure of the probe.
+#
+# Update this file only when a port deliberately adopts a new anchor, with the
+# version in the commit message.
+
+sponsorskip	rid	playerContainer	0x7f0b1d19
+sponsorskip	rid	recycler	0x7f0b207d
+sponsorskip	rid	miniPlayerView	0x7f0b17fc
+sponsorskip	rid	minimizableMotionLayout	0x7f0b1805
+sponsorskip	rid	seek_bar_view	0x7f0b223d
+sponsorskip	rid	seek_bar	0x7f0b2236
+sponsorskip	class	Lcom/vk/dto/common/VideoFile;	
+sponsorskip	class	Lcom/vk/libvideo/design/view/videotexture/VideoTextureView;	
+sponsorskip	class	Lcom/vk/libvideo/autoplay/VideoAutoPlay;	
+sponsorskip	class	Lcom/vk/libvideo/autoplay/e;	
+sponsorskip	class	Lcom/vk/libvideo/autoplay/a;	
+sponsorskip	class	Lone/video/player/BaseVideoPlayer;	
+sponsorskip	class	Lone/video/controls/view/seekbar/CompositeSeekBarView;	
+sponsorskip	class	Lone/video/controls/view/seekbar/ProgressSeekBarView;	
+sponsorskip	class	Lone/video/controls/views/seek/a;	
+sponsorskip	class	Landroidx/recyclerview/widget/RecyclerView$c0;	
+sponsorskip	lib	lib/arm64-v8a/libvkcore.so	c4137f2700570c15d72a6591d81f6a7408fe95974688a510e5f5bde44d769ab6
+settings	class	Lcom/vk/video/screens/profile/ProfileMenuFragment;	
+settings	class	Lcom/vk/video/screens/profile/adapter/ProfileMenuItemType;	
+settings	class	Lcom/vk/prefui/fragments/MaterialPreferenceToolbarFragment;	
+settings	class	Lcom/vk/video/screens/settings/main/ui/VideoUserSettingsFragment;	
+settings	class	Lcom/vk/core/view/components/switch/VkSwitchItem$a;	
+settings	string	PLAYER_SETTINGS	
+ads	class	Lcom/vk/dto/newsfeed/entries/MyTargetNativeAdEntry;	
+ads	class	Lcom/vk/dto/newsfeed/entries/PromoPost;	
+ads	class	Lcom/vk/api/generated/catalog/dto/CatalogAdBannerDto;	
+ads	class	Lcom/vk/api/generated/catalog/dto/CatalogSectionDto;	
+ads	class	Lcom/vk/dto/common/InstreamAd;	
+ads	class	Lcom/vk/catalog2/common/dto/ui/UIBlockTopshelf$TopshelfItem;	
+ads	class	Lcom/vk/catalog2/common/ui/holders/video/musicvideo/b;	
+ads	layout	catalog_video_topshelf	0x7f0e029c
+ads	layout	catalog_video_music_topshelf	0x7f0e027e
+ads	string	slot_id	
+ads	string	midroll_percents	
+ads	string	autoplay_preroll	
+ads	string	InstreamAdFactory: invalid json-data, error: 	
+ads	string	InstreamAdEngine: No section with name 	
+ads	string	bannerID	
+ads	string	pattern_type	
+ads	string	template_id	
+ads	string	ads_id1	
+ads	string	ads_title	
+ads	lib	lib/arm64-v8a/libverify.so	
