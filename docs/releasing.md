@@ -55,7 +55,10 @@ against `ReVanced/revanced-manager` and `ReVanced/revanced-cli` sources
 
 - tag == bundle meta version == `<gradle version>+vkvideo.<TARGET_VERSION>`;
 - the bundle semver core is **strictly greater** than the previous release's
-  (a release without a bump is a bug);
+  (a release without a bump is a bug). Sole exception: on the very first
+  versioned release the baseline is the mutable rolling `main` bundle, which
+  push-CI may already have rebuilt at the new core, so equality is accepted
+  there only (`--allow-equal` / `ALLOW_EQUAL=1` in the workflow);
 - the app version in the tag equals `version.mk` `TARGET_VERSION` (so a
   `TARGET_VERSION` move cannot ship under a stale tag).
 
