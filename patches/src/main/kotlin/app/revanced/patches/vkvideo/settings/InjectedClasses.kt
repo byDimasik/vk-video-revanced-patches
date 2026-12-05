@@ -265,7 +265,10 @@ private fun adsSettingsSmali(types: SettingsMenuTypes): String = """
         new-instance v4, $START_SETTINGS_CLASS
         invoke-direct {v4}, $START_SETTINGS_CLASS-><init>()V
         const/4 v5, 0x1
-        invoke-direct {v1, v2, v3, v4, v5}, ${types.menuItemClass}-><init>(ILjava/lang/String;Lkotlin/jvm/functions/Function1;Z)V
+        # Title-first ctor: 2.0's call site uses the int form `(II...)`, which takes a
+        # string-resource id we do not ship. The class still declares this String-title
+        # overload and delegates to it, so the literal title survives.
+        invoke-direct {v1, v3, v2, v5, v4}, ${types.menuItemClass}-><init>(Ljava/lang/String;IZLkotlin/jvm/functions/Function1;)V
 
         new-instance v2, ${types.menuItemWrapper}
         invoke-direct {v2, v0, v1}, ${types.menuItemWrapper}-><init>(ILjava/lang/Object;)V

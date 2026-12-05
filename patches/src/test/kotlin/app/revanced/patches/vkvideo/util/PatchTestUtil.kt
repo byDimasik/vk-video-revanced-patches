@@ -288,6 +288,14 @@ object PatchTestUtil {
             invoke-direct {p0}, Ljava/lang/Object;-><init>()V
             return-void
         .end method
+
+        # 2.0 also declares the title-first overload the injected entry uses.
+        .method public constructor <init>(Ljava/lang/String;IZLkotlin/jvm/functions/Function1;)V
+            .registers 5
+
+            invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+            return-void
+        .end method
     """.trimIndent()
 
     private val menuItemFixture170 = """
@@ -302,6 +310,14 @@ object PatchTestUtil {
         .end method
 
         .method public constructor <init>(ILjava/lang/String;Lkotlin/jvm/functions/Function1;Z)V
+            .registers 5
+
+            invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+            return-void
+        .end method
+
+        # 2.0 also declares the title-first overload the injected entry uses.
+        .method public constructor <init>(Ljava/lang/String;IZLkotlin/jvm/functions/Function1;)V
             .registers 5
 
             invoke-direct {p0}, Ljava/lang/Object;-><init>()V
