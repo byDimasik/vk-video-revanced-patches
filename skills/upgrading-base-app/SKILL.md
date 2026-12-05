@@ -136,3 +136,45 @@ not cold-launch tested via adb**.
 - /tmp is a per-user-quota tmpfs: `df` can show free space while writes still fail. Move big
   artifacts to /home (ext4).
 - Pixel 8 Pro is 64-bit-only: armeabi-v7a-only libs → `INSTALL_FAILED_NO_MATCHING_ABIS`.
+
+## 1.171 findings (Dec 2026) — read before the next upgrade
+
+The 1.171 upgrade (issue #74, findings comment) validated this skill under fire. What the
+battle taught, beyond the drift classes above:
+
+- **Start with `make probe` against the new base (epic #100's redesign probe kit).** It
+  inventories resource ids, dex anchors, manifest, and libvkcore vs the pinned tables and
+  emits a survived/drifted/vanished report per patch. Run it BEFORE touching any patch code —
+  it converts the upgrade into a measured gap list.
+- **Smali branch polarity is the recurring bug class.** Four consecutive PRs (#98, #104, #107,
+  #108) each shipped 4–5 inverted-branch majors. The systemic fix is in place: every
+  conditional in the injected smali is pinned by `ConditionalPolarityAuditTest` against
+  `e2e/conditional-manifest.tsv` — extend that manifest when you add branches. Mnemonic trap:
+  `if-gez` is `IF_GEZ` (branches when ≥ 0) — the mnemonics read opposite to intuition, which
+  produced wrong fix directions twice. Trace every new branch with a truth table before
+  committing.
+- **The PR-blocking suite catches real bugs on day one** — trust it over review vibes. If CI
+  fails after a merge to main, suspect the test pinned an old shape (see the #102→#108
+  redraw-invariant evolution: tests must accept strictly-stronger designs, not just the
+  shape that existed when they were written).
+- **Deterministic beats agent-driven for infrastructure.** Provider waves killed every
+  agent-driven nightly and turn during the cycle; the bash nightly script ran flawlessly
+  every day. New automation should be bash-first with model judgment only at anomaly gates.
+- **Post-outage resume protocol**: after provider/Gateway interruptions, FIRST sweep GitHub
+  state for silently-completed gates (a gate-ready PR sat unmerged 36h once), then resume
+  from committed state. Commit after every verified step — disk state is the only
+  interruption-proof memory.
+- **Stale-position class (player race)**: on resume/seek/autoskip the controller reports a
+  transient wrong position (≈0 before the seek lands). The settle gate (#107/#108) arms on
+  any backward jump >1.5 s and suppresses rendering until the position verifiably advances.
+  Any new position consumer must consult it, and must read the RAW position before the
+  stale-fallback.
+- **Release discipline** (epic #109): versioned releases are tag = release name = bundle meta
+  = `X.Y.Z+vkvideo.<appVersion>`; `verify-version.sh` hard-fails without a strict semver bump
+  (legacy rolling-baseline equality allowed only for the first versioned release); every
+  release sets latest; bundle.json (`created_at` WITHOUT trailing Z) ships on the `release`
+  branch. Checklist: docs/releasing.md.
+- **Device-gate order that worked**: uninstall → install-multiple → 3× cold launch → crash
+  buffer → feature matrix (Samsung default; Pixel only in the night window, screen locked).
+  Close out race-proof: force-stop → KEYCODE_SLEEP → re-verify pid empty (monkey/launcher
+  intents can respawn the app and re-wake the screen).
