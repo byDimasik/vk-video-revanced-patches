@@ -63,6 +63,7 @@ jobs:
           print(rels[0]["tag_name"] if rels else "")
           ' "$TAG")"
           PREV_VERSION="0.0.0"
+          LEGACY_BASELINE=0
           if [ -n "$PREV_TAG" ]; then
             PREV_VERSION="${PREV_TAG%%+*}"
           elif printf '%s' "$RELEASES" | grep -q '"tag_name": *"main"'; then
@@ -73,6 +74,7 @@ jobs:
               | sed -n 's/^Version: \(.*\)\r$/\1/p' | head -n1)"
             [ -n "$RAW" ] || { echo "cannot read Version from the legacy 'main' release asset" >&2; exit 1; }
             PREV_VERSION="${RAW%%+*}"
+            LEGACY_BASELINE=1
           fi
           echo "previous release: '$PREV_TAG' -> version '$PREV_VERSION'"
 
@@ -80,6 +82,7 @@ jobs:
             echo "GRADLE_VERSION=$GRADLE_VERSION"
             echo "TARGET_VERSION=$TARGET_VERSION"
             echo "PREV_VERSION=$PREV_VERSION"
+            echo "LEGACY_BASELINE=$LEGACY_BASELINE"
           } >> "$GITHUB_ENV"
 
       - name: Build RVP patch bundle
@@ -99,6 +102,12 @@ jobs:
           [ "$MANIFEST_VERSION" = "$BUILT_VERSION" ] \
             || { echo "manifest Version '$MANIFEST_VERSION' != bundle meta version '$BUILT_VERSION'" >&2; exit 1; }
 
+          # Legacy baseline (mutable rolling 'main' bundle, no versioned release yet):
+          # equality is acceptable for the FIRST versioned release; regression is not.
+          # Versioned-vs-versioned always requires a strict bump.
+          if [ "${LEGACY_BASELINE:-0}" = "1" ]; then
+            export ALLOW_EQUAL=1
+          fi
           bash scripts/release/verify-version.sh \
             --tag "$TAG" \
             --bundle-version "$BUILT_VERSION" \
