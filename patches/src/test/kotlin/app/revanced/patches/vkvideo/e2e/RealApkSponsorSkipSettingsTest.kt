@@ -122,7 +122,7 @@ class RealApkSponsorSkipSettingsTest {
         assertResolves("Lpx1/a${'$'}h;", "<init>", listOf("Ljava/lang/CharSequence;"), "V")
 
         // The icon is a stock resource (public.xml).
-        assertEquals(0x7f082020, app.revanced.patches.vkvideo.sponsorskip.settings.ROOT_ROW_ICON_ID)
+        assertEquals(0x7f082060, app.revanced.patches.vkvideo.sponsorskip.settings.ROOT_ROW_ICON_ID)
 
         // All eight screen classes inject against the real app.
         val sources = settingsSources(

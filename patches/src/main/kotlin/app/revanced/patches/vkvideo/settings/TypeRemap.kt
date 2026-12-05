@@ -118,20 +118,25 @@ private fun shapeScore(method: Method, ref: TemplateRef): Int {
 /**
  * App method a template ref was renamed from, or null when the name still exists.
  *
- * Same name always wins. Otherwise the ref is matched by arity, return type and
- * identical parameters, and an ambiguous winner is settled by call-site count —
- * that is the only signal left once R8 substitutes the name wholesale.
+ * A same-name candidate with the same return type wins. Otherwise the ref is matched
+ * by arity, return type and identical parameters, and an ambiguous winner is settled
+ * by call-site count — that is the only signal left once R8 substitutes the name
+ * wholesale. A same-name candidate with a *different* return type (the name was
+ * re-purposed) is the last resort.
  */
 internal fun resolveMember(context: BytecodePatchContext, owner: ClassDef, ref: TemplateRef): Method? {
-    val sameName = owner.methods.filter { it.name == ref.name && it.parameterTypes.size == ref.params.size }
-    val pool = if (sameName.isNotEmpty()) {
-        sameName
-    } else {
-        // The name itself was renamed: only the shape and the return type are left.
-        owner.methods.filter {
-            it.parameterTypes.size == ref.params.size && it.returnType.toString() == ref.returnType
-        }
+    // A name R8 re-purposed at another return type (2.0: `VideoFile.P0()` now returns `int`)
+    // must not outrank the method that still carries the shape the template means, so the
+    // same-name pool only wins when the return type agrees.
+    val sameShape = owner.methods.filter {
+        it.name == ref.name && it.parameterTypes.size == ref.params.size &&
+            it.returnType.toString() == ref.returnType
     }
+    val renamed = owner.methods.filter {
+        it.parameterTypes.size == ref.params.size && it.returnType.toString() == ref.returnType
+    }
+    val sameName = owner.methods.filter { it.name == ref.name && it.parameterTypes.size == ref.params.size }
+    val pool = sameShape.ifEmpty { renamed.ifEmpty { sameName } }
     if (pool.isEmpty()) return null
 
     val ranked = sortedByShape(pool, ref)
@@ -256,7 +261,16 @@ internal fun remapAppTypes(context: BytecodePatchContext, source: String): Strin
     }
 
     var result = source
-    mapping.forEach { (old, new) -> result = result.replace(old, new) }
+    mapping.forEach { (old, new) ->
+        // A primitive substitute (a name R8 re-purposed at a different return type) is
+        // not a class descriptor: `Lx/UserId;->c()J` must keep its owner rather than
+        // become `I->c()J`, so only type positions are rewritten.
+        result = if (isReference(new)) {
+            result.replace(old, new)
+        } else {
+            result.replace(Regex(Regex.escape(old) + "(?!->)"), new)
+        }
+    }
     nameMapping.forEach { (owner, old), new -> result = result.replace("$owner->$old(", "$owner->$new(") }
     return result
 }

@@ -22,8 +22,8 @@ internal const val TITLE_ADS_GROUP = "Ads"
  * `attr/vk_ui_icon_primary`, which resolves white in dark and near-black in
  * light and is what the app's own profile rows tint leading icons with.
  */
-internal const val ADS_GROUP_ICON_ID = 0x7f0816fa
-internal const val ICON_PRIMARY_ATTR = 0x7f040d62
+internal const val ADS_GROUP_ICON_ID = 0x7f081717
+internal const val ICON_PRIMARY_ATTR = 0x7f040d6d
 
 private const val PREF_FILE = "revanced_settings"
 private const val KEY_VIDEO_ADS = "revanced_ads_video"

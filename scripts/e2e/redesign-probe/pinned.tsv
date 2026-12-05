@@ -14,12 +14,12 @@
 # Update this file only when a port deliberately adopts a new anchor, with the
 # version in the commit message.
 
-sponsorskip	rid	playerContainer	0x7f0b1d19
-sponsorskip	rid	recycler	0x7f0b207d
-sponsorskip	rid	miniPlayerView	0x7f0b17fc
-sponsorskip	rid	minimizableMotionLayout	0x7f0b1805
-sponsorskip	rid	seek_bar_view	0x7f0b223d
-sponsorskip	rid	seek_bar	0x7f0b2236
+sponsorskip	rid	playerContainer	0x7f0b1d63
+sponsorskip	rid	recycler	0x7f0b20c8
+sponsorskip	rid	miniPlayerView	0x7f0b1841
+sponsorskip	rid	minimizableMotionLayout	0x7f0b184a
+sponsorskip	rid	seek_bar_view	0x7f0b2289
+sponsorskip	rid	seek_bar	0x7f0b2282
 sponsorskip	class	Lcom/vk/dto/common/VideoFile;	
 sponsorskip	class	Lcom/vk/libvideo/design/view/videotexture/VideoTextureView;	
 sponsorskip	class	Lcom/vk/libvideo/autoplay/VideoAutoPlay;	

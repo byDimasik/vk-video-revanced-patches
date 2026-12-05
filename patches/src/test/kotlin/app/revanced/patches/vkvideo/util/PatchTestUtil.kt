@@ -786,7 +786,7 @@ object PatchTestUtil {
         .super Ljava/lang/Object;
         .implements Lb83/a;
 
-        .field public C:Lcom/vk/dto/common/VideoFile;
+        .field public B:Lcom/vk/dto/common/VideoFile;
         .field public K:Ljava/lang/ref/WeakReference;
         .field public W:Ljava/lang/Object;
         .field public t0:Ljava/lang/Object;
@@ -795,7 +795,7 @@ object PatchTestUtil {
         .method public final R(Lcom/vk/dto/common/VideoFile;)V
             .locals 3
 
-            iput-object p1, p0, ${VIDEO_AUTO_PLAY}->C:Lcom/vk/dto/common/VideoFile;
+            iput-object p1, p0, ${VIDEO_AUTO_PLAY}->B:Lcom/vk/dto/common/VideoFile;
             invoke-virtual {p0, p1}, ${VIDEO_AUTO_PLAY}->y1(Lcom/vk/dto/common/VideoFile;)Ljava/lang/Object;
             move-result-object v0
             return-void
@@ -835,7 +835,7 @@ object PatchTestUtil {
             return v0
         .end method
 
-        .method public final D0(Lcom/vk/libvideo/design/view/videotexture/VideoTextureView;Lcom/vk/libvideo/autoplay/a;Landroidx/recyclerview/widget/RecyclerView${'$'}c0;)V
+        .method public final D0(Lcom/vk/libvideo/design/view/videotexture/VideoTextureView;Lcom/vk/libvideo/autoplay/b;Landroidx/recyclerview/widget/RecyclerView${'$'}c0;)V
             .locals 3
 
             iget-object v0, p0, ${VIDEO_AUTO_PLAY}->K:Ljava/lang/ref/WeakReference;
@@ -968,8 +968,8 @@ object PatchTestUtil {
 
         .field public final a:Landroidx/appcompat/widget/AppCompatSeekBar;
 
-        .method public final g(ILjava/util/ArrayList;)V
-            .locals 10
+        .method public final t(ILjava/util/ArrayList;)V
+            .registers 13
 
             invoke-virtual {p2}, Ljava/util/ArrayList;->isEmpty()Z
             move-result v0

@@ -27,7 +27,7 @@ internal const val TITLE_SPONSOR_SKIP = "SponsorSkip"
 internal const val LABEL_ENABLE = "Enable SponsorSkip"
 
 /** `drawable/vk_icon_lego_skip_next_24`, a preexisting app resource. */
-internal const val ROOT_ROW_ICON_ID = 0x7f082020
+internal const val ROOT_ROW_ICON_ID = 0x7f082060
 
 /**
  * The app's popup builder as found in this input. The builder, its setters and the
@@ -845,4 +845,4 @@ private fun rootRowSmali(): String = """
     .end method
 """.trimIndent()
 
-private const val ICON_PRIMARY_ATTR = 0x7f040d62
+private const val ICON_PRIMARY_ATTR = 0x7f040d6d

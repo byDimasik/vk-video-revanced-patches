@@ -144,7 +144,7 @@ class SponsorSkipSettingsPatchTest {
 
         val row = fixture.sources[ROOT_ROW_CLASS]!!
         assertTrue(fixture.sources[ROWS_CLASS]!!.contains("Lcom/vk/core/view/components/cell/VkCell${'$'}Right${'$'}d;"))
-        assertTrue(row.contains("0x7f082020"), "SponsorSkip icon")
+        assertTrue(row.contains("0x7f082060"), "SponsorSkip icon")
         assertTrue(row.contains("$ROWS_CLASS->right("), "chevron comes from the shared right-slot helper")
     }
 

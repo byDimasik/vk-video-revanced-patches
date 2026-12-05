@@ -72,18 +72,18 @@ class RealApkSettingsScreenTest {
         assertNotNull(navOpenerFingerprint.matchOrNull(context))
         assertNotNull(switchListenerMethodFingerprint.matchOrNull(context))
 
-        // Chrome ids pinned to the 1.171 res/values/public.xml values.
+        // Chrome ids pinned to the 2.0 res/values/public.xml values.
         val chrome = extractToolbarChrome(
             context.classDefs.first { it.type == "Lcom/vk/prefui/fragments/MaterialPreferenceToolbarFragment;" },
         )
         assertEquals(0x7f0e0062, chrome.chromeLayoutId, "appkit_toolbar_fragment_hidable_with_coordinator")
-        assertEquals(0x7f0b01a3, chrome.contentId, "appkit_content")
-        assertEquals(0x7f0b2731, chrome.legacyToolbarId, "legacy toolbar")
-        assertEquals(0x7f0b22a4, chrome.shadowId, "app bar shadow")
-        assertEquals(0x7f0b0194, chrome.appBarLayoutId, "app_bar_layout")
+        assertEquals(0x7f0b01a5, chrome.contentId, "appkit_content")
+        assertEquals(0x7f0b2787, chrome.legacyToolbarId, "legacy toolbar")
+        assertEquals(0x7f0b22f0, chrome.shadowId, "app bar shadow")
+        assertEquals(0x7f0b0196, chrome.appBarLayoutId, "app_bar_layout")
         assertEquals(0x7f140052, chrome.accessibilityBackId, "accessibility_back")
-        assertEquals("Lxy1/j0;->m(Landroid/view/View;)V", chrome.hideHelperRef)
-        assertEquals("Lv57/a;->f(Lcom/vk/core/fragments/FragmentImpl;Lcom/vk/core/view/components/topbar/VkTopBar;)Z", chrome.chromeCheckRef)
+        assertEquals("Lu02/h0;->m(Landroid/view/View;)V", chrome.hideHelperRef)
+        assertEquals("Lq87/a;->f(Lcom/vk/core/fragments/FragmentImpl;Lcom/vk/core/view/components/topbar/VkTopBar;)Z", chrome.chromeCheckRef)
         assertEquals(6, chrome.topBarStyleInt)
         assertEquals(30, chrome.titleStyleInt)
         assertEquals(14, chrome.textStyleInt)
