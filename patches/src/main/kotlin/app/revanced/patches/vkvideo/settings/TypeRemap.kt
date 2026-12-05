@@ -7,8 +7,19 @@ import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 import java.util.WeakHashMap
 
-/** A method reference found in an injected smali template. */
-internal data class TemplateRef(val owner: String, val name: String, val params: List<String>, val returnType: String) {
+/**
+ * A method reference found in an injected smali template. [start]/[end] are the
+ * span the ref occupies in the source text, so a resolution can be applied to
+ * that one reference instead of to every occurrence of a descriptor.
+ */
+internal data class TemplateRef(
+    val owner: String,
+    val name: String,
+    val params: List<String>,
+    val returnType: String,
+    val start: Int = -1,
+    val end: Int = -1,
+) {
     val descriptor: String get() = "$owner->$name(${params.joinToString("")})$returnType"
 }
 
@@ -118,20 +129,25 @@ private fun shapeScore(method: Method, ref: TemplateRef): Int {
 /**
  * App method a template ref was renamed from, or null when the name still exists.
  *
- * Same name always wins. Otherwise the ref is matched by arity, return type and
- * identical parameters, and an ambiguous winner is settled by call-site count —
- * that is the only signal left once R8 substitutes the name wholesale.
+ * A same-name candidate with the same return type wins. Otherwise the ref is matched
+ * by arity, return type and identical parameters, and an ambiguous winner is settled
+ * by call-site count — that is the only signal left once R8 substitutes the name
+ * wholesale. A same-name candidate with a *different* return type (the name was
+ * re-purposed) is the last resort.
  */
 internal fun resolveMember(context: BytecodePatchContext, owner: ClassDef, ref: TemplateRef): Method? {
-    val sameName = owner.methods.filter { it.name == ref.name && it.parameterTypes.size == ref.params.size }
-    val pool = if (sameName.isNotEmpty()) {
-        sameName
-    } else {
-        // The name itself was renamed: only the shape and the return type are left.
-        owner.methods.filter {
-            it.parameterTypes.size == ref.params.size && it.returnType.toString() == ref.returnType
-        }
+    // A name R8 re-purposed at another return type (2.0: `VideoFile.P0()` now returns `int`)
+    // must not outrank the method that still carries the shape the template means, so the
+    // same-name pool only wins when the return type agrees.
+    val sameShape = owner.methods.filter {
+        it.name == ref.name && it.parameterTypes.size == ref.params.size &&
+            it.returnType.toString() == ref.returnType
     }
+    val renamed = owner.methods.filter {
+        it.parameterTypes.size == ref.params.size && it.returnType.toString() == ref.returnType
+    }
+    val sameName = owner.methods.filter { it.name == ref.name && it.parameterTypes.size == ref.params.size }
+    val pool = sameShape.ifEmpty { renamed.ifEmpty { sameName } }
     if (pool.isEmpty()) return null
 
     val ranked = sortedByShape(pool, ref)
@@ -171,12 +187,13 @@ private fun sortedByShape(methods: List<Method>, ref: TemplateRef) =
  *     share of the simple names the template references, and all its refs move;
  *  3. only then are the member signatures resolved against the new owners, so a
  *     stale ctor argument (`Lp72/q;`) follows the owner instead of surviving.
- * Names R8 replaced outright resolve through [resolveMember].
+ * Names R8 replaced outright resolve through [resolveMember]. A substitution is
+ * written back per reference: only object descriptors follow their mapping across
+ * the whole class, a primitive substitute stays at the position that produced it.
  */
 internal fun remapAppTypes(context: BytecodePatchContext, source: String): String {
     val mapping = linkedMapOf<String, String>()
     val packages = linkedMapOf<String, String>()
-    val nameMapping = linkedMapOf<Pair<String, String>, String>()
 
     fun map(old: String, new: String) {
         // Primitives and arrays never change; only object descriptors are renamed.
@@ -194,20 +211,35 @@ internal fun remapAppTypes(context: BytecodePatchContext, source: String): Strin
 
     fun classDef(type: String) = classDefsByType(context)[type]
 
-    fun resolveRef(ref: TemplateRef, owner: String) {
-        val def = classDef(owner) ?: return
-        val method = resolveMember(context, def, ref) ?: return
+    fun resolveRef(ref: TemplateRef, owner: String): Method? {
+        val def = classDef(owner) ?: return null
+        val method = resolveMember(context, def, ref) ?: return null
         method.parameterTypes.zip(ref.params).forEach { (actual, old) -> map(old, actual.toString()) }
         map(ref.returnType, method.returnType.toString())
-        nameMapping[owner to ref.name] = method.name
+        return method
     }
 
     val refs = METHOD_REF.findAll(source).map { found ->
-        TemplateRef(found.groupValues[1], found.groupValues[2], parseTypes(found.groupValues[3]), found.groupValues[4])
+        TemplateRef(
+            found.groupValues[1],
+            found.groupValues[2],
+            parseTypes(found.groupValues[3]),
+            found.groupValues[4],
+            found.range.first,
+            found.range.last + 1,
+        )
     }.toList()
 
+    // Each ref keeps its own resolution: that is what confines a substitution to the
+    // position that produced it (see the emit step).
+    val resolved = arrayOfNulls<Method>(refs.size)
+    val resolvedNames = arrayOfNulls<String>(refs.size)
+
     // 1. Owners the template still names correctly.
-    refs.filter { classDef(it.owner) != null }.forEach { resolveRef(it, it.owner) }
+    refs.forEachIndexed { index, ref ->
+        if (classDef(ref.owner) == null) return@forEachIndexed
+        resolved[index] = resolveRef(ref, ref.owner).also { resolvedNames[index] = it?.name }
+    }
 
     // 2. Owners that moved with their package. The package move is learned from the
     //    simple names the template references: an obfuscated package keeps its whole
@@ -250,13 +282,40 @@ internal fun remapAppTypes(context: BytecodePatchContext, source: String): Strin
     }
 
     // 3. Refs that came along with the owner move still need their member signature.
-    refs.forEach { ref ->
-        val owner = mapping[ref.owner] ?: return@forEach
-        resolveRef(ref, owner)
+    refs.forEachIndexed { index, ref ->
+        if (resolved[index] != null) return@forEachIndexed
+        val owner = mapping[ref.owner] ?: return@forEachIndexed
+        resolved[index] = resolveRef(ref, owner).also { resolvedNames[index] = it?.name }
     }
 
-    var result = source
-    mapping.forEach { (old, new) -> result = result.replace(old, new) }
-    nameMapping.forEach { (owner, old), new -> result = result.replace("$owner->$old(", "$owner->$new(") }
-    return result
+    // 4. Emit. A class descriptor that moves is a type, so it follows its mapping
+    //    everywhere in the class (declarations, casts, fields — not only at refs).
+    //    A primitive substitute is not a class: `Ljava/lang/String;` → `I` at a
+    //    re-purposed position says nothing about the other `Ljava/lang/String;` the
+    //    class mentions, so it is applied to the one ref that produced it only.
+    //    A blanket replace here is what broke AdsSettings (#114): its ctor title became
+    //    an int in 2.0, and the whole class — `getBoolean(Ljava/lang/String;)Z` and its
+    //    callers included — was rewritten to `I`.
+    val global = mapping.filterValues { isReference(it) }
+    fun globalised(text: String): String {
+        var out = text
+        global.forEach { (old, new) -> out = out.replace(old, new) }
+        return out
+    }
+
+    val result = StringBuilder(source.length)
+    var cursor = 0
+    refs.forEachIndexed { index, ref ->
+        result.append(globalised(source.substring(cursor, ref.start)))
+        cursor = ref.end
+        val owner = mapping[ref.owner] ?: ref.owner
+        val method = resolved[index]
+        if (method != null) {
+            result.append("$owner->${resolvedNames[index] ?: ref.name}(${method.parameterTypes.joinToString("")})${method.returnType}")
+        } else {
+            result.append(owner + ref.descriptor.removePrefix(ref.owner))
+        }
+    }
+    result.append(globalised(source.substring(cursor)))
+    return result.toString()
 }

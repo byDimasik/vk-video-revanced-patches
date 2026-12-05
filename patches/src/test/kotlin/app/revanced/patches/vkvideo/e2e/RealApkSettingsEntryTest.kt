@@ -89,5 +89,25 @@ class RealApkSettingsEntryTest {
 
         assertTrue(context.classDefs.any { it.type == ADS_SETTINGS_CLASS })
         assertTrue(context.classDefs.any { it.type == "Lcom/vk/video/screens/profile/ProfileMenuFragment;" })
+
+        // #114: the menu-item ctor's title argument must match the app's real signature.
+        // 2.0 declares an int-title `(II...)` form and the string-title overload; the
+        // injected row passes the literal "ReVanced", so it must call the overload with
+        // the String first — an int-title signature with a string argument is rejected
+        // by the ART verifier at class load (VerifyError, whole class unusable).
+        val entry = context.classDefs.first { it.type == ADS_SETTINGS_CLASS }
+            .methods.first { it.name == "addMenuEntry" }
+            .implementation!!.instructions.toList()
+        val itemCtor = entry.mapNotNull { (it as? ReferenceInstruction)?.reference as? MethodReference }
+            .first { it.name == "<init>" && it.parameterTypes.size == 4 }
+        assertEquals(
+            listOf("Ljava/lang/String;", "I", "Z", "Lkotlin/jvm/functions/Function1;"),
+            itemCtor.parameterTypes.map { it.toString() },
+        )
+        assertTrue(
+            context.classDefs.first { it.type == itemCtor.definingClass }
+                .methods.any { it.name == "<init>" && it.parameterTypes.toList() == itemCtor.parameterTypes.toList() },
+            "the String-title ctor must exist on the item class",
+        )
     }
 }

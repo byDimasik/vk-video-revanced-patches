@@ -198,7 +198,7 @@ class SponsorSkipPatchTest {
         val write = instructions[0]
         assertEquals(Opcode.IPUT_OBJECT, write.opcode, "the host field write is no longer first")
         assertTrue(
-            (write as ReferenceInstruction).reference.toString().endsWith("->C:Lcom/vk/dto/common/VideoFile;"),
+            (write as ReferenceInstruction).reference.toString().endsWith("->B:Lcom/vk/dto/common/VideoFile;"),
             "the first instruction does not write the controller video field",
         )
         val hookRef = (instructions[1] as ReferenceInstruction).reference.toString()
@@ -282,8 +282,8 @@ class SponsorSkipPatchTest {
             "the anchor walk does not go upward from the surface",
         )
         assertTrue(anchor.contains("instance-of v6, v1, Landroid/view/View;"), "a non-view parent is cast anyway")
-        val pageBar = anchor.indexOf("0x7f0b223d")
-        val cardBar = anchor.indexOf("0x7f0b2236")
+        val pageBar = anchor.indexOf("0x7f0b2289")
+        val cardBar = anchor.indexOf("0x7f0b2282")
         assertTrue(pageBar > 0 && cardBar > 0, "the bar ids are not both looked up")
         assertTrue(pageBar < cardBar, "the page bar is not searched first")
         assertTrue(anchor.contains("if-nez v5, :have"), "the page bar hit does not skip the card bar")

@@ -41,10 +41,10 @@ class PageGateTest {
 
     @Test
     fun `the ids are the real 1_171 resource ids`() {
-        assertEquals(0x7f0b1d19, PLAYER_CONTAINER_ID)
-        assertEquals(0x7f0b207d, LIST_RECYCLER_ID)
-        assertEquals(0x7f0b1805, MINIMIZABLE_ID)
-        assertEquals(0x7f0b17fc, MINI_PLAYER_ID)
+        assertEquals(0x7f0b1d63, PLAYER_CONTAINER_ID)
+        assertEquals(0x7f0b20c8, LIST_RECYCLER_ID)
+        assertEquals(0x7f0b184a, MINIMIZABLE_ID)
+        assertEquals(0x7f0b1841, MINI_PLAYER_ID)
     }
 
     @Test

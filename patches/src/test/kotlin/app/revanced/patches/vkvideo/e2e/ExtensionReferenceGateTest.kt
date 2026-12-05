@@ -66,8 +66,9 @@ class ExtensionReferenceGateTest {
     }
 
     /**
-     * A class carrying the stale 1.170 shape must come out of the gate calling
-     * the 1.171 shape: `VideoFile.P0()` -> `O0()`.
+     * A class carrying the stale shape must come out of the gate calling the current
+     * one. `P0` is the canary: it still exists in 2.0 but now returns `int`, so a
+     * same-name-wins resolver would leave `I->c()J` behind; the UserId getter is `Q0`.
      */
     @Test
     fun testStaleReferenceIsCorrected() {
@@ -91,7 +92,7 @@ class ExtensionReferenceGateTest {
             .mapNotNull { (it as? ReferenceInstruction)?.reference as? MethodReference }
             .filter { it.definingClass == "Lcom/vk/dto/common/VideoFile;" }
             .map { it.name }
-        assertTrue(calls.contains("O0"), "the gate must re-point the stale UserId getter, saw $calls")
+        assertTrue(calls.contains("Q0"), "the gate must re-point the stale UserId getter, saw $calls")
         assertTrue(calls.none { it == "P0" }, "stale P0 survived the gate")
         assertTrue(auditExtensionClass(context, probe).all { it.resolved }, "corrected probe must audit clean")
     }

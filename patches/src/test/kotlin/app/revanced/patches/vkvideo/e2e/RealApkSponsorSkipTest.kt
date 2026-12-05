@@ -92,16 +92,17 @@ class RealApkSponsorSkipTest {
         assertHook(sponsorSkipHolderFingerprint.getMethod(context), "onViewAttached", 3, 4)
         assertHook(sponsorSkipReleaseFingerprint.getMethod(context), "onRelease", 2, null)
 
-        // The UserId getter was renamed P0 -> O0 in 1.171; the engine must call the
-        // real one, and every other app reference must still resolve by signature.
+        // The UserId getter was renamed P0 -> O0 in 1.171 and P0 is now an unrelated `int`
+        // getter in 2.0 with the real one renamed to Q0; the engine must call the real one,
+        // and every other app reference must still resolve by signature.
         val engine = context.classDefs.first { it.type.startsWith("$SKIP_ENGINE_CLASS") }
         val videoRefs = engine.methods.flatMap { it.implementation?.instructions?.toList().orEmpty() }
             .mapNotNull { (it as? ReferenceInstruction)?.reference as? MethodReference }
             .filter { it.definingClass == "Lcom/vk/dto/common/VideoFile;" }
             .map { it.name to it.returnType.toString() }
         assertTrue(
-            videoRefs.contains("O0" to "Lcom/vk/dto/common/id/UserId;"),
-            "SkipEngine must call VideoFile.O0()Lcom/vk/dto/common/id/UserId;, saw $videoRefs",
+            videoRefs.contains("Q0" to "Lcom/vk/dto/common/id/UserId;"),
+            "SkipEngine must call VideoFile.Q0()Lcom/vk/dto/common/id/UserId;, saw $videoRefs",
         )
         assertTrue(videoRefs.none { it.first == "P0" }, "stale VideoFile.P0 reference survived the remap: $videoRefs")
         val checked = context.assertInjectedReferencesResolve()
@@ -322,7 +323,7 @@ class RealApkSponsorSkipTest {
         val context = constructor.newInstance(apkFile, patchedDir)
         context.initializeCache()
 
-        listOf("Ldp7/c;", "Lnp7/c;").forEach { descriptor ->
+        listOf("Lyr7/c;", "Lis7/c;").forEach { descriptor ->
             val drawable = context.classDefs.firstOrNull { it.type == descriptor }
             assertNotNull(drawable, "the section drawable $descriptor is gone")
             assertEquals("Landroid/graphics/drawable/LayerDrawable;", drawable!!.superclass, "$descriptor is no longer a layer list")
@@ -334,20 +335,20 @@ class RealApkSponsorSkipTest {
             assertTrue(ids.contains(0x1020000), "$descriptor lost layer id 0x1020000")
         }
 
-        val pageDrawable = context.classDefs.firstOrNull { it.type == "Lnp7/c;" }
+        val pageDrawable = context.classDefs.firstOrNull { it.type == "Lis7/c;" }
         assertNotNull(pageDrawable, "the page section drawable is gone")
         assertNotNull(
             pageDrawable!!.methods.firstOrNull { it.name == "findDrawableByLayerId" },
-            "np7/c no longer overrides findDrawableByLayerId, the id lookup shortcut is back",
+            "is7/c no longer overrides findDrawableByLayerId, the id lookup shortcut is back",
         )
-        val compositeDrawable = context.classDefs.firstOrNull { it.type == "Ldp7/c;" }
+        val compositeDrawable = context.classDefs.firstOrNull { it.type == "Lyr7/c;" }
         assertNotNull(compositeDrawable, "the composite section drawable is gone")
         assertTrue(
             compositeDrawable!!.methods.none { it.name == "findDrawableByLayerId" },
-            "dp7/c gained a findDrawableByLayerId override",
+            "yr7/c gained a findDrawableByLayerId override",
         )
 
-        listOf("Lnp7/c;", "Ldp7/c;").forEach { descriptor ->
+        listOf("Lis7/c;", "Lyr7/c;").forEach { descriptor ->
             val constructor = context.classDefs.first { it.type == descriptor }.methods.first { it.name == "<init>" }
             val instructions = constructor.implementation!!.instructions.toList()
             assertEquals(
@@ -366,16 +367,16 @@ class RealApkSponsorSkipTest {
             )
         }
 
-        val roundDrawable = context.classDefs.first { it.type == "Lnp7/b;" }
+        val roundDrawable = context.classDefs.first { it.type == "Lis7/b;" }
         listOf("d" to "Ljava/util/List;", "a" to "F", "b" to "F", "e" to "I", "f" to "F").forEach { (name, type) ->
             assertTrue(
                 roundDrawable.fields.any { it.name == name && it.type == type },
-                "np7/b lost the reflected field $name:$type",
+                "is7/b lost the reflected field $name:$type",
             )
         }
-        val rectDrawable = context.classDefs.first { it.type == "Ldp7/b;" }
+        val rectDrawable = context.classDefs.first { it.type == "Lyr7/b;" }
         listOf("b" to "Ljava/util/List;", "a" to "F").forEach { (name, type) ->
-            assertTrue(rectDrawable.fields.any { it.name == name && it.type == type }, "dp7/b lost the reflected field $name:$type")
+            assertTrue(rectDrawable.fields.any { it.name == name && it.type == type }, "yr7/b lost the reflected field $name:$type")
         }
         val pair = context.classDefs.first { it.type == "Lkotlin/Pair;" }
         assertTrue(pair.fields.any { it.name == "first" } && pair.fields.any { it.name == "second" }, "kotlin/Pair lost first/second")

@@ -178,3 +178,26 @@ battle taught, beyond the drift classes above:
   buffer → feature matrix (Samsung default; Pixel only in the night window, screen locked).
   Close out race-proof: force-stop → KEYCODE_SLEEP → re-verify pid empty (monkey/launcher
   intents can respawn the app and re-wake the screen).
+
+## 2.0 findings (Dec 2026) — read before the next upgrade
+
+The 2.0 redesign (issue #114) broke anchors by *identity*, not just by name:
+
+- **Resolve the empty-autoplay stub by shape, never by class name.** The stub's name
+  (`autoplay/e`) was re-used for an unrelated `Function1` while `EmptyAutoPlay.kt` moved to
+  `y`. The reliable signal is structural: find the controller interface as the one interface
+  of the real player that declares both the `(VideoFile)V` handoff and `release()V`, then
+  require exactly one *other* implementer whose two bodies are bare (≤2 registers, only
+  store/return). The real player always keeps wider frames there.
+- **A narrowed items setter may move off the `(Context)`-constructible class.** In 2.0 the
+  narrowed `J([CharSequence;I;preference/c$a;)` lives on `c02/e$a`, which has only a 4-arg
+  ctor; `h02/i$a` overrides it and does have `(Context)`. The resolver's rule — only a setter
+  declared on a `(Context)`-constructible class is usable — keeps picking the constructible
+  subclass. Pin the narrowed listener type, its host and its index field in the real-APK test
+  so a silent fallback to the plain bridge fails the suite.
+- **`VideoFile` became an interface; `VideoFileOld` is the class.** Compile/inject against the
+  interface. The `UserId` getter is now `Q0()`; `P0()` was re-purposed to `int` — the exact
+  case the remap return-type guard exists for.
+- **Pin `version.mk` in the upgrade PR.** The description/linked-issues pre-merge checks
+  require the 2.0 pin and a pasted `make test-e2e` transcript in the PR body; `make check`
+  must pass locally.

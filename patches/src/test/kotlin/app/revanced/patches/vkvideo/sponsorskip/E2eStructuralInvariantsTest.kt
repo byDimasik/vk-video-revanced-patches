@@ -232,7 +232,7 @@ class E2eStructuralInvariantsTest {
     fun `videoOf reads the controller field before the remembered map`() {
         val engine = sponsorSkipSources()[SKIP_ENGINE_CLASS]!!
         val videoOf = engine.substringAfter(".method private static videoOf").substringBefore(".end method")
-        val field = videoOf.indexOf("->C:Lcom/vk/dto/common/VideoFile;")
+        val field = videoOf.indexOf("->B:Lcom/vk/dto/common/VideoFile;")
         assertTrue(field > 0, "videoOf no longer consults the controller field")
         assertTrue(videoOf.indexOf("VIDEOS:") > field, "the map read was not demoted below the field")
         val onChanged = engine.substringAfter(".method public static onVideoChanged").substringBefore(".end method")
@@ -249,7 +249,7 @@ class E2eStructuralInvariantsTest {
         val engine = sponsorSkipSources()[SKIP_ENGINE_CLASS]!!
         val pair = engine.substringAfter(".method private static pairAlive").substringBefore(".end method")
         assertTrue(pair.contains("if-eq v0, p1, :yes"), "pairAlive no longer compares identity")
-        assertTrue(pair.contains("->C:Lcom/vk/dto/common/VideoFile;"), "pairAlive does not read the controller field")
+        assertTrue(pair.contains("->B:Lcom/vk/dto/common/VideoFile;"), "pairAlive does not read the controller field")
         val stale = engine.substringAfter(".method private static stale").substringBefore(".end method")
         assertTrue(stale.contains("->remove(Ljava/lang/Object;)"), "stale does not drop the map entry")
         assertTrue(stale.contains(smali("$SKIP_ENGINE_CLASS;->stop(")), "stale does not stop the state")
