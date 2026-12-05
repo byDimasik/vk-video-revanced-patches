@@ -79,9 +79,12 @@ resolve_base() {
 }
 
 find_arm_split() {
-    local d="${1:-}"
+    local d="${1:-}" base
     [[ -n "$d" ]] || return 1
-    find "$d" -maxdepth 1 -name '*.apk' | grep -E 'arm64' | sort | head -1
+    base="$(basename "$BASE")"
+    # Match "arm64" in the FILENAME only: with a parent dir named /tmp/arm64 every
+    # apk would match and sorting could pick the base again.
+    find "$d" -maxdepth 1 -name '*arm64*.apk' ! -name "$base" | sort | head -1
 }
 
 if [[ "$DRY_RUN" == "1" ]]; then
@@ -94,7 +97,7 @@ if [[ "$DRY_RUN" == "1" ]]; then
     printf '    2. baksmali every classes*.dex -> class inventory, grep string anchors\n'
     printf '    3. manifest dump -> version/activities/permissions facts (+ diff vs --baseline)\n'
     printf '    4. native split -> libvkcore/libverify presence, sha256, tamper string\n'
-    printf '    5. write gap-report.md + gap-report.json (survived/drifted/vanished per patch)\n'
+    printf '    5. write gap-report.md + gap-report.json (survived/drifted/vanished/unchecked per patch)\n'
     printf '  out: %s\n' "$OUT"
     exit 0
 fi
@@ -106,6 +109,10 @@ fi
 resolve_base
 OUT="${OUT:-out/redesign-probe/$(date +%Y%m%d-%H%M%S)}"
 INV="${OUT}/inventory"
+mkdir -p "$OUT"
+# A reused --out must not leak a previous APK's classes or libs into this report:
+# a class removed from the new APK would otherwise still "survive".
+rm -rf "$INV"
 mkdir -p "$INV"
 log "base=$BASE out=$OUT"
 
@@ -143,23 +150,34 @@ done
 find "$INV/smali" -name '*.smali' | sed "s|$INV/smali/||; s|\.smali$||; s|^|L|; s|$|;|" \
     | sort >"$INV/classes.txt"
 
-# Native: split lib inventory.
+# Native: split lib inventory. LIBS_CHECKED drives unchecked-vs-vanished later.
+LIBS_CHECKED=0
 if [[ -n "$ARM_SPLIT" ]]; then
+    LIBS_CHECKED=1
     unzip -l "$ARM_SPLIT" 'lib/*' 2>/dev/null | awk '{print $4}' | grep '^lib/' >"$INV/libs.txt" || true
     for entry in lib/arm64-v8a/libvkcore.so lib/arm64-v8a/libverify.so; do
         name="$(basename "$entry")"
-        if unzip -p "$ARM_SPLIT" "$entry" >"$INV/$name" 2>/dev/null; then
+        tmp="$INV/.$name.tmp"
+        rm -f "$tmp"
+        # Extract to a temp file and publish only on success: a failing unzip still
+        # creates the redirect target, and an empty file then reads as "survived".
+        if unzip -p "$ARM_SPLIT" "$entry" >"$tmp" 2>/dev/null && [[ -s "$tmp" ]]; then
+            mv "$tmp" "$INV/$name"
             sha256sum "$INV/$name" | awk '{print $1}' >"$INV/$name.sha256"
             strings "$INV/$name" 2>/dev/null | grep -F 'error! verify new libraries' \
                 >"$INV/$name.tamper" || true
+        else
+            log "note: $entry not extractable from $ARM_SPLIT"
+            rm -f "$tmp" "$INV/$name" "$INV/$name.sha256" "$INV/$name.tamper"
         fi
     done
 else
     log "note: no arm64 split next to the base; lib checks are skipped"
 fi
 
-# Baseline manifest diff (informational).
-if [[ -n "$BASELINE" && -f "$BASELINE" ]]; then
+# Baseline manifest diff (informational, but an explicitly named one must exist).
+if [[ -n "$BASELINE" ]]; then
+    [[ -f "$BASELINE" ]] || die "no such baseline apk: $BASELINE"
     "$AAPT2" dump xmltree --file AndroidManifest.xml "$BASELINE" >"$INV/manifest-baseline.txt" 2>/dev/null || true
     grep -E 'uses-permission|android:name|activity|versionName|versionCode|exported' \
         "$INV/manifest-baseline.txt" >"$INV/manifest-facts-baseline.txt" 2>/dev/null || true
@@ -172,9 +190,20 @@ STATUSES=0
 SURVIVED=0
 DRIFTED=0
 VANISHED=0
+UNCHECKED=0
 ROWS_JSON=""
 ROWS_MD=""
 CURRENT_PATCH=""
+
+json_escape() { # JSON string body, including backslashes and control chars
+    local s="$1"
+    s="${s//\\/\\\\}"
+    s="${s//\"/\\\"}"
+    s="${s//$'\n'/\\n}"
+    s="${s//$'\r'/\\r}"
+    s="${s//$'\t'/\\t}"
+    printf '%s' "$s"
+}
 
 row() { # row <patch> <kind> <value> <status> <detail>
     local patch="$1" kind="$2" value="$3" status="$4" detail="$5"
@@ -183,6 +212,7 @@ row() { # row <patch> <kind> <value> <status> <detail>
         survived) SURVIVED=$((SURVIVED + 1)) ;;
         drifted) DRIFTED=$((DRIFTED + 1)) ;;
         vanished) VANISHED=$((VANISHED + 1)) ;;
+        unchecked) UNCHECKED=$((UNCHECKED + 1)) ;;
     esac
     if [[ "$patch" != "$CURRENT_PATCH" ]]; then
         ROWS_MD+=$'\n'"### ${patch}"$'\n\n'
@@ -190,8 +220,7 @@ row() { # row <patch> <kind> <value> <status> <detail>
         CURRENT_PATCH="$patch"
     fi
     ROWS_MD+="| ${kind} | \`${value}\` | **${status}** | ${detail} |"$'\n'
-    local esc_detail="${detail//\\/\\\\}"; esc_detail="${esc_detail//\"/\\\"}"
-    ROWS_JSON+="{\"patch\":\"${patch}\",\"kind\":\"${kind}\",\"value\":\"${value//\"/\\\"}\",\"status\":\"${status}\",\"detail\":\"${esc_detail}\"},"
+    ROWS_JSON+="{\"patch\":\"$(json_escape "$patch")\",\"kind\":\"$(json_escape "$kind")\",\"value\":\"$(json_escape "$value")\",\"status\":\"${status}\",\"detail\":\"$(json_escape "$detail")\"},"
 }
 
 while IFS=$'\t' read -r patch kind value expected; do
@@ -241,8 +270,10 @@ while IFS=$'\t' read -r patch kind value expected; do
             ;;
         lib)
             entry_name="$(basename "$value")"
-            if [[ ! -f "$INV/$entry_name" ]]; then
-                row "$patch" lib "$value" vanished "lib missing (or no arm64 split supplied)"
+            if [[ "$LIBS_CHECKED" -eq 0 ]]; then
+                row "$patch" lib "$value" unchecked "no arm64 split supplied; not inspected"
+            elif [[ ! -f "$INV/$entry_name" ]]; then
+                row "$patch" lib "$value" vanished "lib absent from the arm64 split"
             elif [[ -n "$expected" && -f "$INV/$entry_name.sha256" && "$(cat "$INV/$entry_name.sha256")" != "$expected" ]]; then
                 row "$patch" lib "$value" drifted "sha256 $(cat "$INV/$entry_name.sha256") != known ${expected}"
             else
@@ -268,11 +299,12 @@ GENERATED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
         printf -- '- baseline: none; manifest facts are informational only\n'
     fi
     printf '\n## Summary\n\n'
-    printf -- '- anchors: %d\n- survived: %d\n- drifted: %d\n- vanished: %d\n' \
-        "$STATUSES" "$SURVIVED" "$DRIFTED" "$VANISHED"
+    printf -- '- anchors: %d\n- survived: %d\n- drifted: %d\n- vanished: %d\n- unchecked: %d\n' \
+        "$STATUSES" "$SURVIVED" "$DRIFTED" "$VANISHED" "$UNCHECKED"
     printf '\nA **drifted** row compiles but usually crashes: the discriminator moved. A\n'
     printf '**vanished** row needs a new anchor strategy before porting that patch. Neither\n'
-    printf 'is a probe failure.\n'
+    printf 'is a probe failure. An **unchecked** row means its input (e.g. the arm64 split)\n'
+    printf 'was not supplied, so nothing was inspected.\n'
     printf '%s' "$ROWS_MD"
     printf '\n## Next steps\n\n'
     printf '1. File one porting ticket per drifted/vanished row, grouped by patch.\n'
@@ -282,12 +314,13 @@ GENERATED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 } >"$OUT/gap-report.md"
 
 {
-    printf '{"base":"%s","versionName":"%s","versionCode":"%s","generated":"%s","summary":{"anchors":%d,"survived":%d,"drifted":%d,"vanished":%d},"rows":[' \
-        "$BASE" "$VERSION_NAME" "$VERSION_CODE" "$GENERATED" "$STATUSES" "$SURVIVED" "$DRIFTED" "$VANISHED"
+    printf '{"base":"%s","versionName":"%s","versionCode":"%s","generated":"%s","summary":{"anchors":%d,"survived":%d,"drifted":%d,"vanished":%d,"unchecked":%d},"rows":[' \
+        "$(json_escape "$BASE")" "$(json_escape "$VERSION_NAME")" "$(json_escape "$VERSION_CODE")" "$GENERATED" \
+        "$STATUSES" "$SURVIVED" "$DRIFTED" "$VANISHED" "$UNCHECKED"
     printf '%s' "${ROWS_JSON%,}"
     printf ']}\n'
 } >"$OUT/gap-report.json"
 
-log "anchors=$STATUSES survived=$SURVIVED drifted=$DRIFTED vanished=$VANISHED"
+log "anchors=$STATUSES survived=$SURVIVED drifted=$DRIFTED vanished=$VANISHED unchecked=$UNCHECKED"
 log "report: $OUT/gap-report.md"
 printf '%s\n' "$OUT/gap-report.md"
