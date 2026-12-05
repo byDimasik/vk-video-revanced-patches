@@ -34,6 +34,11 @@ tag, source structure) belongs there. Anything that needs eyes stays agent-drive
 | 11 | Autoskip scope / consumed segments | device UI (manual, player state) + `resume-state.sh` for the resume leg |
 | 12 | ART VerifyError class | `cold-launch.sh` (JVM cannot see it) |
 
+Segmented scenarios (`chip-visibility`, `resume-state`, `seekbar-bands`) never
+pick an arbitrary card: segments are only derived for `Артемий Лебедев`, so they
+scroll to that channel's cards (`E2E_CHANNEL` overrides) and treat a clip without
+an integration as a retry, not a fail.
+
 ## Adding a scenario
 
 - Stable observable + no device: add a test to
@@ -55,7 +60,10 @@ or removing a conditional fails the test until the manifest is regenerated, so a
 new branch cannot slip in untested; the same test requires every
 polarity-critical method to be named in `E2eStructuralInvariantsTest`. This is
 the #98/#104/#107/#108 answer — #107 shipped inverted `if-gez`/`if-ltz`
-polarities that only the device caught. Regenerate with
+polarities that only the device caught. Mnemonic: `if-gez` jumps when the value
+is **neg**ative (unplayed side), `if-ltz` when it is **z**ero-or-more (played
+side) — an overlap check that swaps them paints the wrong side of the track.
+Regenerate with
 `E2E_MANIFEST_WRITE=1 ./gradlew :patches:test --tests '*ConditionalPolarityAuditTest*'`,
 then add the matching structural assertion.
 

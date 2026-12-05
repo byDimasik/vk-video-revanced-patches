@@ -20,16 +20,23 @@ The brief format (`brief-format: 1`) is shared with the redesign probe kit
 ## Procedure
 
 1. **Prepare the phone.** Samsung SM-G998W on USB is the default lane. Wake it and
-   unlock it once: scenarios never type a PIN. Disable "auto-rotate" only if the
-   scenario does not want it (the rotation scenario sets and restores it itself).
-   Never point a run at the Pixel outside the night window without approval.
+   unlock it once: scenarios never type a PIN. When the screen is off or on a
+   swipe-only keyguard the driver wakes, dismisses a screen dream and swipes
+   once; a PIN lock still ends the run as SKIP. The driver holds
+   `stay_on_while_plugged_in` for the run and restores it on exit. Disable
+   "auto-rotate" only if the scenario does not want it (the rotation scenario
+   sets and restores it itself). Never point a run at the Pixel outside the
+   night window without approval.
 2. **Confirm the build.** The installed build must be the branch build under
    test. A stale install makes every verdict worthless — check
    `dumpsys package com.vk.vkvideo | grep lastUpdateTime` against the APK mtime,
    or reinstall via the device-test skill.
 3. **Run the scenario.** `E2E_DRY_RUN=1` first on an unfamiliar device; then for
    real. The driver leaves the app in the judged state and prints the artifact
-   dir.
+   dir. Scenarios that need sponsor segments stage them through the segment
+   channel: `open_segmented_video` scrolls the feed to a card of
+   `E2E_CHANNEL` (default `Артемий Лебедев` — segments are only derived for that
+   channel), opens it, and retries when a clip has no integration.
 4. **Judge.** Read `<artifacts>/brief.md`, open every screenshot, answer each
    `check:` with PASS or FAIL and a one-line reason. Judge only what the brief
    asks; a structural `FAIL` line is already a verdict component.

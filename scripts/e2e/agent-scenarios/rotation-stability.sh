@@ -48,7 +48,7 @@ agent_brief_end
 
 if [[ "$E2E_DRY_RUN" == "1" ]]; then
     dry_step "read and remember accelerometer_rotation/user_rotation"
-    dry_step "launch, open a video, wait for the chip"
+    dry_step "launch, open a segmented video, wait for the chip"
     dry_step "assert chip inside playerContainer (portrait), screenshot"
     dry_step "lock rotation to landscape (user_rotation=1, accelerometer_rotation=0)"
     dry_step "assert chip still present and inside playerContainer, screenshot"
@@ -57,7 +57,7 @@ if [[ "$E2E_DRY_RUN" == "1" ]]; then
     exit 0
 fi
 
-open_video
+open_segmented_video
 wait_for_chip 20 || die "chip never appeared; cannot judge placement"
 
 assert_chip "portrait" present 5

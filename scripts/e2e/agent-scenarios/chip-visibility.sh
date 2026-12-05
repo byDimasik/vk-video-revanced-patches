@@ -34,11 +34,11 @@ agent_brief_end
 if [[ "$E2E_DRY_RUN" == "1" ]]; then
     dry_step "launch app, wait for feed (recycler + card title)"
     dry_step "assert chip absent on the feed"
-    dry_step "tap a feed card, wait for playerContainer, assert chip present"
+    dry_step "tap a feed card from the segment channel, wait for playerContainer, assert chip present"
     dry_step "screenshot the video page"
     dry_step "Back to mini, wait for miniPlayerView, assert chip absent"
     dry_step "force-stop, relaunch, open Profile tab, assert chip absent"
-    dry_step "open a video again, assert chip present, Back twice, assert chip absent on the feed"
+    dry_step "reopen a segmented video, assert chip present, Back twice, assert chip absent on the feed"
     dry_step "force-stop + KEYCODE_SLEEP"
     exit 0
 fi
@@ -50,7 +50,7 @@ assert_chip "feed" absent 8
 screenshot 1-feed
 
 # 2. Video page: chip.
-open_video
+open_segmented_video
 assert_chip "video page" present 20
 screenshot 2-video-page
 
@@ -64,7 +64,7 @@ screenshot 3-mini
 launch_app
 wait_for_rid recycler 30 || die "feed never appeared for the profile step"
 sleep 2
-if tap_text "Профиль"; then
+if tap_text "Profile" || tap_text "Профиль"; then
     wait_for_rid playerContainer 3 || true
     sleep 2
     assert_chip "profile tab" absent 8
@@ -74,7 +74,7 @@ else
 fi
 
 # 5. Leave the page: chip hides.
-open_video
+open_segmented_video
 assert_chip "video page (re-entry)" present 20
 adb_dev shell input keyevent KEYCODE_BACK
 sleep 1

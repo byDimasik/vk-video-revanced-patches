@@ -41,7 +41,8 @@ agent_check playback-continues "player after unlock" "video resumes near where i
 agent_brief_end
 
 if [[ "$E2E_DRY_RUN" == "1" ]]; then
-    dry_step "launch, open a video, let it play ~20 s until the chip is up"
+    dry_step "launch, scroll the feed to a segment-channel card, open it, wait for a chip"
+    dry_step "let it play ~20 s with the chip up"
     dry_step "record dumpsys media_session position + chip text, screenshot"
     dry_step "KEYCODE_SLEEP, wait 3 s, KEYCODE_WAKEUP + one swipe"
     dry_step "skip (exit 3) if the keyguard is still up (PIN device)"
@@ -50,7 +51,7 @@ if [[ "$E2E_DRY_RUN" == "1" ]]; then
     exit 0
 fi
 
-open_video
+open_segmented_video
 wait_for_chip 25 || die "no chip; the video needs a sponsor segment to judge resume"
 sleep 8
 dump_ui

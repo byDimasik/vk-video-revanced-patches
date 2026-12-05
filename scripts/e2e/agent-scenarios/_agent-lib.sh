@@ -58,19 +58,39 @@ agent_init() {
     trap cleanup EXIT
     log "scenario=$SCENARIO serial=$E2E_SERIAL artifacts=$ART_DIR dry_run=$E2E_DRY_RUN"
     [[ "$E2E_DRY_RUN" == "1" ]] || require_device
-    [[ "$E2E_DRY_RUN" == "1" ]] || require_unlocked
+    if [[ "$E2E_DRY_RUN" != "1" ]]; then
+        # The screen must stay on for the whole run; the idle screendream steals
+        # focus otherwise. The original setting is restored by cleanup.
+        STAY_ON_ORIG="$(adb_dev shell settings get global stay_on_while_plugged_in 2>/dev/null | tr -d '\r' || true)"
+        [[ "$STAY_ON_ORIG" =~ ^[0-9]+$ ]] || STAY_ON_ORIG=0
+        adb_dev shell svc power stayon true >/dev/null 2>&1 || true
+        require_unlocked
+    fi
 }
 
 # The screen must be on AND past the keyguard. Both checks are read-only.
 require_unlocked() {
     local power window
+    # A screen dream (Photos etc.) is not a lock: wake and dismiss it once.
+    if adb_dev shell dumpsys window 2>/dev/null | grep -q 'DreamActivity'; then
+        adb_dev shell input keyevent KEYCODE_WAKEUP
+        adb_dev shell input swipe 540 2000 540 600 200
+        sleep 2
+    fi
     power="$(adb_dev shell dumpsys power 2>/dev/null || true)"
     if grep -q 'Display Power: state=OFF' <<<"$power"; then
         skip "screen is off: wake the phone and unlock it, then rerun (no PIN is typed)"
     fi
     window="$(adb_dev shell dumpsys window 2>/dev/null || true)"
-    if grep -qE 'mDreamingLockscreen=true|mShowingLockscreen=true' <<<"$window"; then
-        skip "screen is locked: unlock the phone once, then rerun (scenarios never enter a PIN)"
+    if grep -qE 'mDreamingLockscreen=true|mShowingLockscreen=true|mCurrentFocus=.*[Kk]eyguard' <<<"$window"; then
+        # One swipe first (swipe-only lock); a PIN lock stays and the run skips.
+        adb_dev shell input keyevent KEYCODE_WAKEUP
+        adb_dev shell input swipe 540 2000 540 600 200
+        sleep 2
+        window="$(adb_dev shell dumpsys window 2>/dev/null || true)"
+        if grep -qE 'mDreamingLockscreen=true|mShowingLockscreen=true|mCurrentFocus=.*[Kk]eyguard' <<<"$window"; then
+            skip "screen is locked: unlock the phone once, then rerun (scenarios never enter a PIN)"
+        fi
     fi
 }
 
@@ -86,6 +106,9 @@ cleanup() {
     local rc=$?
     trap - EXIT
     [[ -n "${EXTRA_CLEANUP:-}" ]] && eval "$EXTRA_CLEANUP" || true
+    if [[ -n "${STAY_ON_ORIG:-}" ]]; then
+        adb_dev shell settings put global stay_on_while_plugged_in "$STAY_ON_ORIG" >/dev/null 2>&1 || true
+    fi
     if [[ "$E2E_DRY_RUN" == "1" ]]; then
         printf '  $ adb -s %s shell am force-stop %s\n' "$E2E_SERIAL" "$E2E_PACKAGE"
         printf '  $ adb -s %s shell input keyevent KEYCODE_SLEEP\n' "$E2E_SERIAL"
@@ -145,7 +168,7 @@ tap_text() {
 wait_until() {
     local predicate="$1" timeout="$2" tick
     for ((tick = 0; tick < timeout; tick++)); do
-        if dump_ui && "$predicate"; then return 0; fi
+        if dump_ui && eval "$predicate"; then return 0; fi
         sleep 1
     done
     return 1
@@ -163,12 +186,28 @@ launch_app() {
         || die "launch failed"
 }
 
-# Feed is ready when the recycler exists and a card title is on screen.
+# Feed is ready when the recycler exists and a card title is on screen. The app
+# restores the last screen (often a video), so back out until the feed is there.
 open_feed() {
+    local attempt
     launch_app
-    wait_for_rid recycler 30 || die "feed never appeared (no recycler)"
-    wait_until 'grep -qF "id/titleView\"" "$UI_FILE"' 20 \
-        || die "feed has no tappable card title"
+    for attempt in 1 2 3 4; do
+        if wait_until 'has_rid recycler' 10; then
+            wait_until 'grep -qF "id/titleView\"" "$UI_FILE"' 20 \
+                || die "feed has no tappable card title"
+            return 0
+        fi
+        log "feed not up (attempt $attempt); backing out"
+        adb_dev shell input keyevent KEYCODE_BACK
+        sleep 2
+        if wait_until 'has_rid recycler' 5; then
+            wait_until 'grep -qF "id/titleView\"" "$UI_FILE"' 20 \
+                || die "feed has no tappable card title"
+            return 0
+        fi
+        launch_app
+    done
+    die "feed never appeared (no recycler after 4 launches)"
 }
 
 # Tap the highest card title that sits below the toolbar but above the bottom nav.
@@ -178,7 +217,7 @@ open_video() {
     for attempt in 1 2 3; do
         xy="$(grep -F 'id/titleView"' "$UI_FILE" \
             | sed -nE 's/.*bounds="\[([0-9]+),([0-9]+)\]\[([0-9]+),([0-9]+)\]".*/\1 \2 \3 \4/p' \
-            | awk 'NF == 4 { cy = ($2 + $4) / 2; if (cy > 380 && cy < 1900) { printf "%d %d\n", ($1 + $3) / 2, cy; exit } }')"
+            | awk 'NF == 4 { cy = ($2 + $4) / 2; if (cy > 300 && cy < 2250) { printf "%d %d\n", ($1 + $3) / 2, cy; exit } }')"
         [[ -n "$xy" ]] && break
         dump_ui || true
         sleep 1
@@ -189,6 +228,44 @@ open_video() {
     wait_for_rid playerContainer 25 || die "tapping a feed card did not open the video page"
     wait_for_rid playerContainer 5 || true
     sleep 3
+}
+
+CHANNEL_MARKER="${E2E_CHANNEL:-Артемий Лебедев}"
+
+# Tap the title of the card owned by <channel>: the channel label marks the card,
+# the next titleView below it is its video.
+tap_channel_card() {
+    local cy xy
+    cy="$(grep -F "text=\"$1\"" "$UI_FILE" | bounds_center | awk '{print $2; exit}')"
+    [[ -n "$cy" ]] || return 1
+    xy="$(grep -F 'id/titleView"' "$UI_FILE" \
+        | sed -nE 's/.*bounds="\[([0-9]+),([0-9]+)\]\[([0-9]+),([0-9]+)\]".*/\1 \2 \3 \4/p' \
+        | awk -v top="$cy" 'NF == 4 { cy = ($2 + $4) / 2; if (cy > top && cy < top + 700) { printf "%d %d\n", ($1 + $3) / 2, cy; exit } }')"
+    [[ -n "$xy" ]] || return 1
+    # shellcheck disable=SC2086
+    adb_dev shell input tap $xy
+}
+
+# Sponsor segments are only derived for the Лебедев channel, so the scenario has
+# to reach one of its cards, not any feed card. Scroll until its card is up, open
+# it, and retry inside the channel when a clip has no integration.
+open_segmented_video() {
+    local attempt swipe
+    for attempt in 1 2 3 4; do
+        open_feed
+        for swipe in 1 2 3 4 5 6; do
+            dump_ui || die "uiautomator dump failed while looking for a segmented video"
+            if tap_channel_card "$CHANNEL_MARKER"; then break; fi
+            adb_dev shell input swipe 540 1700 540 800 250
+            sleep 2
+        done
+        wait_for_rid playerContainer 25 || { log "card did not open (attempt $attempt)"; continue; }
+        if wait_for_chip 12; then return 0; fi
+        log "opened a clip without a segment; back and retry"
+        adb_dev shell input keyevent KEYCODE_BACK
+        sleep 2
+    done
+    die "no segmented ${CHANNEL_MARKER} video after 4 attempts"
 }
 
 # ---- assertions / brief --------------------------------------------------

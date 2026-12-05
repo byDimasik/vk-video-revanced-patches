@@ -26,7 +26,10 @@ Exit codes: `0` structural pass (judgment still owed), `2` structural fail,
 
 ## Rules
 
-- Never unlocks the phone: wake and unlock it once by hand, then run.
+- Never types a PIN: with the screen off or on a swipe-only lock the driver
+  wakes and swipes once; a PIN lock leaves the run as SKIP.
+- Segmented scenarios only open `Артемий Лебедев` cards (`E2E_CHANNEL` override):
+  segments are derived for that channel only.
 - Always force-stops `com.vk.vkvideo` and locks the screen on exit, also on fail.
 - Samsung SM-G998W is the default. The Pixel is only touched via `--serial`.
 - A scenario is "done" only when an agent has judged its brief and posted a

@@ -29,7 +29,7 @@ agent_check progress-fill "a played-through band" "the played portion is legible
 agent_brief_end
 
 if [[ "$E2E_DRY_RUN" == "1" ]]; then
-    dry_step "launch, open a video, wait for a chip (segments present)"
+    dry_step "launch, scroll the feed to a segment-channel card, open it, wait for a chip (segments present)"
     dry_step "wait for seek_bar_view, screenshot the seekbar"
     dry_step "scrub 30 s forward, screenshot the played-band state"
     dry_step "switch to another app and back, screenshot again (survive resize)"
@@ -37,7 +37,7 @@ if [[ "$E2E_DRY_RUN" == "1" ]]; then
     exit 0
 fi
 
-open_video
+open_segmented_video
 wait_for_chip 25 || die "no chip; pick a video with sponsor segments"
 wait_for_rid seek_bar_view 20 || die "page seekbar never appeared"
 sleep 2
