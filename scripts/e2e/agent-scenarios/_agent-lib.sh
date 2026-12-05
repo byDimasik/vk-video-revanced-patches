@@ -101,11 +101,24 @@ skip() {
     exit 3
 }
 
+# Fatal STRUCTURAL failure: exit 2 (scenario contract, see the playbook). Unlike
+# lib.sh's die (exit 1) this keeps the exit code the brief promises; the EXIT trap
+# still runs cleanup, so the app is force-stopped and the screen locked.
+fatal() {
+    log "FAIL: $*"
+    [[ -n "$BRIEF_FILE" ]] && printf 'fail: %s\n' "$*" >>"$BRIEF_FILE"
+    exit 2
+}
+
 # Mandatory end block, every exit path. Best effort, original status preserved.
 cleanup() {
     local rc=$?
     trap - EXIT
-    [[ -n "${EXTRA_CLEANUP:-}" ]] && eval "$EXTRA_CLEANUP" || true
+    # A dry run never touched the device, and its ORIG_* reads are placeholders, so
+    # replaying EXTRA_CLEANUP here would push fake rotation values onto a real phone.
+    if [[ "$E2E_DRY_RUN" != "1" && -n "${EXTRA_CLEANUP:-}" ]]; then
+        eval "$EXTRA_CLEANUP" || true
+    fi
     if [[ -n "${STAY_ON_ORIG:-}" ]]; then
         adb_dev shell settings put global stay_on_while_plugged_in "$STAY_ON_ORIG" >/dev/null 2>&1 || true
     fi
@@ -155,7 +168,7 @@ has_rid() { grep -qF "id/$1\"" "$UI_FILE"; }
 
 tap_text() {
     local xy
-    dump_ui || die "uiautomator dump failed"
+    dump_ui || fatal "uiautomator dump failed"
     xy="$(text_center "$1")"
     [[ -n "$xy" ]] || return 1
     # shellcheck disable=SC2086
@@ -183,7 +196,7 @@ launch_app() {
     adb_dev shell am force-stop "$E2E_PACKAGE"
     adb_dev logcat -c >/dev/null 2>&1 || true
     adb_dev shell monkey -p "$E2E_PACKAGE" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 \
-        || die "launch failed"
+        || fatal "launch failed"
 }
 
 # Feed is ready when the recycler exists and a card title is on screen. The app
@@ -194,7 +207,7 @@ open_feed() {
     for attempt in 1 2 3 4; do
         if wait_until 'has_rid recycler' 10; then
             wait_until 'grep -qF "id/titleView\"" "$UI_FILE"' 20 \
-                || die "feed has no tappable card title"
+                || fatal "feed has no tappable card title"
             return 0
         fi
         log "feed not up (attempt $attempt); backing out"
@@ -202,12 +215,12 @@ open_feed() {
         sleep 2
         if wait_until 'has_rid recycler' 5; then
             wait_until 'grep -qF "id/titleView\"" "$UI_FILE"' 20 \
-                || die "feed has no tappable card title"
+                || fatal "feed has no tappable card title"
             return 0
         fi
         launch_app
     done
-    die "feed never appeared (no recycler after 4 launches)"
+    fatal "feed never appeared (no recycler after 4 launches)"
 }
 
 # Tap the highest card title that sits below the toolbar but above the bottom nav.
@@ -222,10 +235,10 @@ open_video() {
         dump_ui || true
         sleep 1
     done
-    [[ -n "$xy" ]] || die "no feed card title in the tappable band"
+    [[ -n "$xy" ]] || fatal "no feed card title in the tappable band"
     # shellcheck disable=SC2086
     adb_dev shell input tap $xy
-    wait_for_rid playerContainer 25 || die "tapping a feed card did not open the video page"
+    wait_for_rid playerContainer 25 || fatal "tapping a feed card did not open the video page"
     wait_for_rid playerContainer 5 || true
     sleep 3
 }
@@ -262,23 +275,30 @@ tap_channel_card() {
 # at all); scrolling the feed cards is the fallback.
 open_segmented_video() {
     local attempt
-    for attempt in 1 2; do
-        search_results || break
-        local card
-        for card in 1 2 3 4 5; do
-            dump_ui || die "uiautomator dump failed in the search results"
-            if ! tap_result_card "$card"; then break; fi
-            if wait_for_rid touchable_seek_zone 20; then
-                if wait_for_chip 12 || scrub_for_chip; then return 0; fi
-                log "result $card has no chip; back to the results"
-                adb_dev shell input keyevent KEYCODE_BACK
-                sleep 3
-                dump_ui || true
-            else
-                log "result $card did not open a player"
-            fi
+    # Search always types "labelcom", so an explicit E2E_CHANNEL (several space-
+    # separated markers, often Cyrillic that `input text` mangles) cannot be used as
+    # the query. With an override the marker-filtered feed is the only route that
+    # guarantees the clip belongs to the named channel; without one the search is
+    # the primary route and the feed is the fallback.
+    if [[ -z "${E2E_CHANNEL:-}" ]]; then
+        for attempt in 1 2; do
+            search_results || break
+            local card
+            for card in 1 2 3 4 5; do
+                dump_ui || fatal "uiautomator dump failed in the search results"
+                if ! tap_result_card "$card"; then break; fi
+                if wait_for_rid touchable_seek_zone 20; then
+                    if wait_for_chip 12 || scrub_for_chip; then return 0; fi
+                    log "result $card has no chip; back to the results"
+                    adb_dev shell input keyevent KEYCODE_BACK
+                    sleep 3
+                    dump_ui || true
+                else
+                    log "result $card did not open a player"
+                fi
+            done
         done
-    done
+    fi
     feed_segmented_video
 }
 
@@ -317,7 +337,7 @@ feed_segmented_video() {
     for attempt in 1 2 3; do
         open_feed
         for swipe in 1 2 3 4 5 6 7 8; do
-            dump_ui || die "uiautomator dump failed while looking for a segmented video"
+            dump_ui || fatal "uiautomator dump failed while looking for a segmented video"
             if tap_channel_card; then
                 if wait_for_rid touchable_seek_zone 20; then
                     if wait_for_chip 12 || scrub_for_chip; then return 0; fi
@@ -375,16 +395,51 @@ assert_chip() {
         if wait_for_chip "$timeout"; then ok "chip present: $context"
         else bad "chip missing: $context"; fi
     else
-        # Give the tick a moment to hide an existing chip, then hold the absence.
+        # The timeout IS the absence window: let the tick hide the chip, then poll for
+        # the whole window so a ghost that returns after one snapshot is still caught.
+        local deadline=$((SECONDS + timeout))
         sleep 2
         dump_ui || { bad "ui dump failed: $context"; return; }
-        if chip_present; then bad "chip visible: $context"; else ok "chip absent: $context"; fi
+        if chip_present; then bad "chip visible: $context"; return; fi
+        while (( SECONDS < deadline )); do
+            sleep 1
+            dump_ui || continue
+            if chip_present; then bad "chip reappeared within ${timeout}s: $context"; return; fi
+        done
+        ok "chip absent for ${timeout}s: $context"
     fi
 }
 
+# Capture a PNG into the artifact dir and record a structural failure when the frame
+# is missing or not a PNG. `|| true` used to hide a dead screencap, leaving an empty
+# file the judge would treat as a real frame.
 screenshot() {
     [[ "$E2E_DRY_RUN" == "1" ]] && return 0
-    adb_dev exec-out screencap -p >"${ART_DIR}/$1.png" 2>/dev/null || true
+    local f="${ART_DIR}/$1.png" magic
+    if ! adb_dev exec-out screencap -p >"$f" 2>/dev/null; then
+        rm -f "$f"; bad "screenshot capture failed: $1"; return 0
+    fi
+    magic="$(head -c 4 "$f" 2>/dev/null | od -An -tx1 | tr -d ' \n')"
+    if [[ "$magic" != "89504e47" ]]; then
+        rm -f "$f"; bad "screenshot is not a PNG: $1"; return 0
+    fi
+    return 0
+}
+
+# Current playback position (ms) of the VK session only. A bare grep would take the
+# first position in the global dump, which can belong to another media session
+# (Spotify etc.) and make before/after readings incomparable.
+media_position_ms() {
+    adb_dev shell dumpsys media_session 2>/dev/null | awk -v pkg="$E2E_PACKAGE" '
+        function flush() {
+            if (buf ~ pkg && match(buf, /position=[0-9]+/)) {
+                print substr(buf, RSTART + 9, RLENGTH - 9); exit
+            }
+        }
+        /Media session record/ { flush(); buf = "" }
+        { buf = buf $0 "\n" }
+        END { flush() }
+    '
 }
 
 agent_brief_begin() {
@@ -419,6 +474,7 @@ agent_brief_end() {
 agent_summary() {
     log "structural checks=$CHECKS failures=$FAILURES artifacts=$ART_DIR"
     [[ "$FAILURES" -eq 0 ]] || exit 2
+    return 0
 }
 
 # ---- dry-run helpers -----------------------------------------------------

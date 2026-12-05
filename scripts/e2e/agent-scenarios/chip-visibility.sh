@@ -62,7 +62,7 @@ screenshot 3-mini
 
 # 4. Profile: no chip.
 launch_app
-wait_for_rid recycler 30 || die "feed never appeared for the profile step"
+wait_for_rid recycler 30 || fatal "feed never appeared for the profile step"
 sleep 2
 if tap_text "Profile" || tap_text "Профиль"; then
     wait_for_rid playerContainer 3 || true
