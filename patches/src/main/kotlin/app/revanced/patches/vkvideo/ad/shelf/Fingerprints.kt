@@ -47,12 +47,16 @@ val videoTopshelfBlockFingerprint = fingerprint {
     }
 }
 
-/** `musicvideo/b.onCreateView` inflates `catalog_video_music_topshelf` into its own container. */
+/**
+ * The music top-shelf fragment's `onCreateView` inflates `catalog_video_music_topshelf`
+ * into its own container. The holder class letter moves between versions, so the
+ * fingerprint anchors on the package and the inflate shape instead of the class name.
+ */
 val musicTopshelfFragmentFingerprint = fingerprint {
     returns("Landroid/view/View;")
     parameters("Landroid/view/LayoutInflater;", "Landroid/view/ViewGroup;", "Landroid/os/Bundle;")
     custom { method, classDef ->
-        classDef.type == "Lcom/vk/catalog2/common/ui/holders/video/musicvideo/b;" &&
+        classDef.type.startsWith("Lcom/vk/catalog2/common/ui/holders/video/musicvideo/") &&
             method.name == "onCreateView" &&
             hasShelfInflate(method)
     }

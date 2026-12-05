@@ -27,27 +27,27 @@ internal const val SEEK_SECTIONS_CLASS = "${SPONSOR_SKIP_PACKAGE}SeekbarSections
 internal const val SEEK_RELAYOUT_CLASS = "${SPONSOR_SKIP_PACKAGE}SeekbarSections${'$'}Relayout;"
 
 /** The `OneVideoSeekBarView` id from `one_video_simple_controls_view.xml`. */
-internal const val SEEK_BAR_VIEW_ID = 0x7f0b223d
+internal const val SEEK_BAR_VIEW_ID = 0x7f0b2289
 
 /** The plain `AppCompatSeekBar` inside `VideoSeekViewOld`, used by the page player. */
-internal const val SEEK_BAR_ID = 0x7f0b2236
+internal const val SEEK_BAR_ID = 0x7f0b2282
 
 /* Issue #97 page gate. The full player and the mini chip share ONE container tree, so the
  * page is told apart from the mini by the mini's own overlay view (absent when expanded), and
- * from feed previews by the list (`recycler`) the card sits in. Ids from the 1.171 resource
+ * from feed previews by the list (`recycler`) the card sits in. Ids from the 2.0 resource
  * table (`minimizableMotionLayout`, `playerContainer`, `miniPlayerView`, `recycler`). */
 
 /** `minimizableMotionLayout` — the player/mini motion host. */
-internal const val MINIMIZABLE_ID = 0x7f0b1805
+internal const val MINIMIZABLE_ID = 0x7f0b184a
 
 /** `playerContainer` — the player surface container inside that host. */
-internal const val PLAYER_CONTAINER_ID = 0x7f0b1d19
+internal const val PLAYER_CONTAINER_ID = 0x7f0b1d63
 
 /** `miniPlayerView` — the collapsed chip overlay; only present while the player is minimized. */
-internal const val MINI_PLAYER_ID = 0x7f0b17fc
+internal const val MINI_PLAYER_ID = 0x7f0b1841
 
 /** `recycler` — any vertical video list (feed cards, similar videos, clips). */
-internal const val LIST_RECYCLER_ID = 0x7f0b207d
+internal const val LIST_RECYCLER_ID = 0x7f0b20c8
 
 private const val PREF_FILE = "sponsorskip_settings"
 private const val KEY_ENABLED = "sponsorskip_enabled"
@@ -1555,7 +1555,7 @@ private fun skipEngineSmali(): String = """
         # missed, and rebuilding from it would resurrect the previous video's segments
         # on the new one (#103).
         check-cast p0, Lcom/vk/libvideo/autoplay/VideoAutoPlay;
-        iget-object v1, p0, Lcom/vk/libvideo/autoplay/VideoAutoPlay;->C:Lcom/vk/dto/common/VideoFile;
+        iget-object v1, p0, Lcom/vk/libvideo/autoplay/VideoAutoPlay;->B:Lcom/vk/dto/common/VideoFile;
         if-eqz v1, :from_map
         return-object v1
 
@@ -1597,7 +1597,7 @@ private fun skipEngineSmali(): String = """
         if-eqz p1, :yes
         if-eqz p0, :yes
         check-cast p0, Lcom/vk/libvideo/autoplay/VideoAutoPlay;
-        iget-object v0, p0, Lcom/vk/libvideo/autoplay/VideoAutoPlay;->C:Lcom/vk/dto/common/VideoFile;
+        iget-object v0, p0, Lcom/vk/libvideo/autoplay/VideoAutoPlay;->B:Lcom/vk/dto/common/VideoFile;
         if-eqz v0, :yes
         if-eq v0, p1, :yes
         const/4 v0, 0x0
@@ -2637,7 +2637,7 @@ private fun playedSectionsSmali(): String = """
         iput-object v0, p0, $PLAYED_SECTIONS_CLASS;->paint:Landroid/graphics/Paint;
         const-string v0, "ctor"
         invoke-static {v0}, $SKIP_ENGINE_CLASS;->log(Ljava/lang/String;)V
-        instance-of v0, p1, Lnp7/b;
+        instance-of v0, p1, Lis7/b;
         iput-boolean v0, p0, $PLAYED_SECTIONS_CLASS;->round:Z
         invoke-virtual {p1}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
         move-result-object v2
@@ -2683,7 +2683,7 @@ private fun playedSectionsSmali(): String = """
         invoke-static {v2, v1}, $PLAYED_SECTIONS_CLASS;->field(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;
         move-result-object v1
         iput-object v1, p0, $PLAYED_SECTIONS_CLASS;->thin:Ljava/lang/reflect/Field;
-        const-class v2, Ldp7/a;
+        const-class v2, Lyr7/a;
         const-string v1, "a"
         invoke-static {v2, v1}, $PLAYED_SECTIONS_CLASS;->field(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;
         move-result-object v1
@@ -3352,9 +3352,9 @@ private fun seekbarSectionsSmali(): String = """
 
         if-eqz p1, :return
         invoke-static {p0}, $SEEK_SECTIONS_CLASS;->watch(Landroid/view/View;)V
-        instance-of v0, p1, Ldp7/c;
+        instance-of v0, p1, Lyr7/c;
         if-nez v0, :family
-        instance-of v0, p1, Lnp7/c;
+        instance-of v0, p1, Lis7/c;
         if-eqz v0, :return
 
         :family
@@ -3417,12 +3417,12 @@ private fun seekbarSectionsSmali(): String = """
         :wrap
         instance-of v5, v8, $PLAYED_SECTIONS_CLASS;
         if-nez v5, :reuse
-        instance-of v5, v8, Lnp7/b;
+        instance-of v5, v8, Lis7/b;
         if-eqz v5, :rect
         goto :create
 
         :rect
-        instance-of v5, v8, Ldp7/b;
+        instance-of v5, v8, Lyr7/b;
         if-eqz v5, :return
 
         :create
@@ -3511,12 +3511,12 @@ private fun seekbarSectionsSmali(): String = """
         :track_type
         instance-of v5, v6, $PLAYED_SECTIONS_CLASS;
         if-nez v5, :track_reuse
-        instance-of v5, v6, Lnp7/b;
+        instance-of v5, v6, Lis7/b;
         if-eqz v5, :track_rect
         goto :track_wrap
 
         :track_rect
-        instance-of v5, v6, Ldp7/b;
+        instance-of v5, v6, Lyr7/b;
         if-eqz v5, :return
 
         :track_wrap

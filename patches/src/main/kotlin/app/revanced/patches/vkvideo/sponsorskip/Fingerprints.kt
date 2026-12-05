@@ -148,7 +148,7 @@ val sponsorSkipHolderFingerprint = fingerprint {
     returns("V")
     parameters(
         VIDEO_TEXTURE_VIEW_TYPE,
-        "Lcom/vk/libvideo/autoplay/a;",
+        "Lcom/vk/libvideo/autoplay/b;",
         "Landroidx/recyclerview/widget/RecyclerView\$c0;",
     )
     custom { method, classDef ->
@@ -180,7 +180,8 @@ val sponsorSkipSectionDrawableFingerprint = fingerprint {
 }
 
 /**
- * The page player's section install `one/video/controls/views/seek/a.g(int, ArrayList)`.
+ * The page player's section install `one/video/controls/views/seek/a.g(int, ArrayList)`
+ * (the method name is obfuscated and moves, its shape does not).
  * The page and composite players each own a structurally identical drawable family, so
  * the class check is what keeps the two apart.
  */
@@ -189,7 +190,6 @@ val sponsorSkipSectionListFingerprint = fingerprint {
     parameters("I", "Ljava/util/ArrayList;")
     custom { method, classDef ->
         classDef.type == "Lone/video/controls/views/seek/a;" &&
-            method.name == "g" &&
             method.implementation?.registerCount == 13 &&
             classDef.fields.any {
                 it.name == "a" && it.type == "Landroidx/appcompat/widget/AppCompatSeekBar;"
