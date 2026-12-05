@@ -10,9 +10,12 @@ on:
 
 permissions:
   contents: write
+  packages: read
 
+# Serialize all tagged releases: two tags pushed together must not race each other
+# into leaving the older release marked latest.
 concurrency:
-  group: tagged-release-${{ github.ref }}
+  group: tagged-release
   cancel-in-progress: false
 
 jobs:
@@ -38,6 +41,8 @@ jobs:
         uses: gradle/actions/setup-gradle@v3
 
       - name: Resolve versions and previous release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           GRADLE_VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' patches/build.gradle.kts)"
@@ -45,23 +50,28 @@ jobs:
           [ -n "$GRADLE_VERSION" ] || { echo "cannot read version from patches/build.gradle.kts" >&2; exit 1; }
           [ -n "$TARGET_VERSION" ] || { echo "cannot read TARGET_VERSION from version.mk" >&2; exit 1; }
 
-          # Newest release that is not the tag being built. Its bundle version is the
-          # monotonic baseline. The rolling 'main' release is not semver-tagged, so read
-          # the bundle version out of its asset instead.
-          PREV_TAG="$(gh api "repos/$REPO/releases?per_page=50" \
-            --jq '[.[] | select(.tag_name != env.TAG)] | sort_by(.created_at) | reverse | .[0].tag_name // empty')"
+          # Baseline: the newest semver-tagged release (not the tag being built). Only
+          # when no versioned release exists yet is the rolling 'main' release used as a
+          # legacy baseline — it is mutable, so it must never shadow a versioned release.
+          RELEASES="$(gh api "repos/$REPO/releases?per_page=100" --jq '.')"
+          PREV_TAG="$(printf '%s' "$RELEASES" | python3 -c '
+          import json, sys
+          rels = [r for r in json.load(sys.stdin)
+                  if r["tag_name"] != sys.argv[1] and r["tag_name"][:1].isdigit()]
+          rels.sort(key=lambda r: r["created_at"], reverse=True)
+          print(rels[0]["tag_name"] if rels else "")
+          ' "$TAG")"
           PREV_VERSION="0.0.0"
           if [ -n "$PREV_TAG" ]; then
-            if [[ "$PREV_TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+\+ ]]; then
-              PREV_VERSION="${PREV_TAG%%+*}"
-            else
-              mkdir -p .prev-release
-              if gh release download "$PREV_TAG" -p '*.rvp' -D .prev-release --clobber; then
-                RAW="$(unzip -p .prev-release/*.rvp META-INF/MANIFEST.MF \
-                  | sed -n 's/^Version: \(.*\)\r$/\1/p' | head -n1)"
-                [ -n "$RAW" ] && PREV_VERSION="${RAW%%+*}"
-              fi
-            fi
+            PREV_VERSION="${PREV_TAG%%+*}"
+          elif printf '%s' "$RELEASES" | grep -q '"tag_name": *"main"'; then
+            mkdir -p .prev-release
+            gh release download main -p '*.rvp' -D .prev-release --clobber \
+              || { echo "cannot download the legacy 'main' release asset" >&2; exit 1; }
+            RAW="$(unzip -p .prev-release/*.rvp META-INF/MANIFEST.MF \
+              | sed -n 's/^Version: \(.*\)\r$/\1/p' | head -n1)"
+            [ -n "$RAW" ] || { echo "cannot read Version from the legacy 'main' release asset" >&2; exit 1; }
+            PREV_VERSION="${RAW%%+*}"
           fi
           echo "previous release: '$PREV_TAG' -> version '$PREV_VERSION'"
 
@@ -113,7 +123,7 @@ jobs:
           }, indent=2))
           PY
 
-          gh release create "$TAG" "$ASSET" bundle.json \
+          gh release create "$TAG" "$ASSET" "$RUNNER_TEMP/bundle.json" \
             --verify-tag \
             --latest \
             --title "$TAG" \
@@ -135,7 +145,7 @@ jobs:
             git checkout --orphan release
             git rm -rf --quiet .
           fi
-          cp bundle.json ./bundle.json
+          cp "$RUNNER_TEMP/bundle.json" ./bundle.json
           git add bundle.json
           git commit -m "chore(release): $TAG"
           git push origin HEAD:release

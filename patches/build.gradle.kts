@@ -42,6 +42,7 @@ tasks.test {
 
 val generatePatchBundleMetadata = tasks.register("generatePatchBundleMetadata") {
     val outputFile = layout.buildDirectory.file("generated/resources/patch-bundle.json")
+    inputs.property("bundleVersion", bundleVersion)
     outputs.file(outputFile)
 
     doLast {
@@ -62,6 +63,7 @@ val generatePatchBundleMetadata = tasks.register("generatePatchBundleMetadata") 
 
 tasks.register<Jar>("rvp") {
     dependsOn(generatePatchBundleMetadata)
+    inputs.property("bundleVersion", bundleVersion)
     archiveFileName.set("vk-video-patches.rvp")
     destinationDirectory.set(layout.buildDirectory.dir("libs"))
 
