@@ -31,7 +31,7 @@ test-e2e-agent:
 
 # Redesign probe kit; `make probe APK=path/to/base.apk` or dry-run without APK.
 probe:
-	./scripts/e2e/redesign-probe/probe.sh $(if $(APK),--apk $(APK),--dry-run)
+	./scripts/e2e/redesign-probe/probe.sh $(if $(APK),--apk "$(APK)",--dry-run)
 
 check:
 	./gradlew check

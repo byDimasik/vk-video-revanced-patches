@@ -24,7 +24,7 @@ tag, source structure) belongs there. Anything that needs eyes stays agent-drive
 | 1 | Patch builds clean, no fingerprint drift | `make check` (CI) |
 | 2 | Smali invariants (#78-#98) | `E2eStructuralInvariantsTest` (CI) |
 | 3 | Chip visibility matrix (structure half) | `E2eStructuralInvariantsTest`; UI half `agent-scenarios/chip-visibility.sh` |
-| 4 | Chip clickability + tap seeks (structure half) | `E2eStructuralInvariantsTest`; UI half `agent-scenarios/chip-visibility.sh` |
+| 4 | Chip clickability + tap seeks | `E2eStructuralInvariantsTest` (click binding); tap-and-seek is manual |
 | 5 | Placement across rotation / surface swap | `agent-scenarios/rotation-stability.sh` |
 | 6 | Resume keeps position, segments re-derived | `E2eStructuralInvariantsTest` (rebind) + `agent-scenarios/resume-state.sh` |
 | 7 | Cold launch x3, zero FATAL/VerifyError | `scripts/e2e/cold-launch.sh` |
@@ -61,7 +61,7 @@ new branch cannot slip in untested; the same test requires every
 polarity-critical method to be named in `E2eStructuralInvariantsTest`. This is
 the #98/#104/#107/#108 answer — #107 shipped inverted `if-gez`/`if-ltz`
 polarities that only the device caught. Mnemonic: `if-gez` jumps when the value
-is **neg**ative (unplayed side), `if-ltz` when it is **z**ero-or-more (played
+is **z**ero-or-more (played side), `if-ltz` when it is **neg**ative (unplayed
 side) — an overlap check that swaps them paints the wrong side of the track.
 Regenerate with
 `E2E_MANIFEST_WRITE=1 ./gradlew :patches:test --tests '*ConditionalPolarityAuditTest*'`,
