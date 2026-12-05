@@ -1,0 +1,143 @@
+name: Release (tagged)
+
+# Versioned releases. The rolling 'main' release (release.yml) stays untouched.
+# Trigger: push of a tag beginning with a digit — tag format <semver>+vkvideo.<appVersion>,
+# e.g. 1.0.0+vkvideo.1.171. The 'main' tag does not match.
+on:
+  push:
+    tags:
+      - '[0-9]*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: tagged-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+      ASSET: patches/build/libs/vk-video-patches.rvp
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v3
+
+      - name: Resolve versions and previous release
+        run: |
+          set -euo pipefail
+          GRADLE_VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' patches/build.gradle.kts)"
+          TARGET_VERSION="$(sed -n 's/^TARGET_VERSION[[:space:]]*:=[[:space:]]*\(.*\)$/\1/p' version.mk)"
+          [ -n "$GRADLE_VERSION" ] || { echo "cannot read version from patches/build.gradle.kts" >&2; exit 1; }
+          [ -n "$TARGET_VERSION" ] || { echo "cannot read TARGET_VERSION from version.mk" >&2; exit 1; }
+
+          # Newest release that is not the tag being built. Its bundle version is the
+          # monotonic baseline. The rolling 'main' release is not semver-tagged, so read
+          # the bundle version out of its asset instead.
+          PREV_TAG="$(gh api "repos/$REPO/releases?per_page=50" \
+            --jq '[.[] | select(.tag_name != env.TAG)] | sort_by(.created_at) | reverse | .[0].tag_name // empty')"
+          PREV_VERSION="0.0.0"
+          if [ -n "$PREV_TAG" ]; then
+            if [[ "$PREV_TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+\+ ]]; then
+              PREV_VERSION="${PREV_TAG%%+*}"
+            else
+              mkdir -p .prev-release
+              if gh release download "$PREV_TAG" -p '*.rvp' -D .prev-release --clobber; then
+                RAW="$(unzip -p .prev-release/*.rvp META-INF/MANIFEST.MF \
+                  | sed -n 's/^Version: \(.*\)\r$/\1/p' | head -n1)"
+                [ -n "$RAW" ] && PREV_VERSION="${RAW%%+*}"
+              fi
+            fi
+          fi
+          echo "previous release: '$PREV_TAG' -> version '$PREV_VERSION'"
+
+          {
+            echo "GRADLE_VERSION=$GRADLE_VERSION"
+            echo "TARGET_VERSION=$TARGET_VERSION"
+            echo "PREV_VERSION=$PREV_VERSION"
+          } >> "$GITHUB_ENV"
+
+      - name: Build RVP patch bundle
+        run: make rvp
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_ACTOR: ${{ github.actor }}
+
+      - name: Enforce version discipline
+        run: |
+          set -euo pipefail
+          BUILT_VERSION="$(unzip -p "$ASSET" patch-bundle.json \
+            | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')"
+          MANIFEST_VERSION="$(unzip -p "$ASSET" META-INF/MANIFEST.MF \
+            | sed -n 's/^Version: \(.*\)\r$/\1/p' | head -n1)"
+          echo "tag=$TAG bundle=$BUILT_VERSION manifest=$MANIFEST_VERSION"
+          [ "$MANIFEST_VERSION" = "$BUILT_VERSION" ] \
+            || { echo "manifest Version '$MANIFEST_VERSION' != bundle meta version '$BUILT_VERSION'" >&2; exit 1; }
+
+          bash scripts/release/verify-version.sh \
+            --tag "$TAG" \
+            --bundle-version "$BUILT_VERSION" \
+            --gradle-version "$GRADLE_VERSION" \
+            --target-version "$TARGET_VERSION" \
+            --previous-version "$PREV_VERSION"
+
+      - name: Create GitHub Release
+        run: |
+          set -euo pipefail
+          DOWNLOAD_URL="https://github.com/$REPO/releases/download/$TAG/vk-video-patches.rvp"
+          python3 - "$TAG" "$DOWNLOAD_URL" > bundle.json <<'PY'
+          import json, sys
+          from datetime import datetime, timezone
+          version, url = sys.argv[1], sys.argv[2]
+          # No trailing 'Z': Manager deserializes created_at as kotlinx LocalDateTime.
+          created_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+          print(json.dumps({
+              "version": version,
+              "description": "ReVanced patches for VK Video",
+              "created_at": created_at,
+              "download_url": url,
+          }, indent=2))
+          PY
+
+          gh release create "$TAG" "$ASSET" bundle.json \
+            --verify-tag \
+            --latest \
+            --title "$TAG" \
+            --generate-notes
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # Stable raw URL for Manager auto-update:
+      # https://raw.githubusercontent.com/<owner>/<repo>/release/bundle.json
+      - name: Publish bundle.json to the release branch
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git ls-remote --exit-code origin refs/heads/release >/dev/null 2>&1; then
+            git fetch origin release
+            git checkout -B release FETCH_HEAD
+          else
+            git checkout --orphan release
+            git rm -rf --quiet .
+          fi
+          cp bundle.json ./bundle.json
+          git add bundle.json
+          git commit -m "chore(release): $TAG"
+          git push origin HEAD:release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

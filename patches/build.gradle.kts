@@ -3,7 +3,19 @@ plugins {
 }
 
 group = "com.vk.video"
-version = "0.0.1"
+// Semver core of the bundle version. The full bundle version is assembled below as
+// `<version>+vkvideo.<TARGET_VERSION>` (version.mk is the single source of truth for
+// the upstream app version). Tag = release name = bundle meta version — see
+// docs/releasing.md and .github/workflows/release-tagged.yml.
+version = "1.0.0"
+
+val targetVersion: Provider<String> = providers.fileContents(
+    rootProject.layout.projectDirectory.file("version.mk")
+).asText.map { text ->
+    Regex("""(?m)^\s*TARGET_VERSION\s*:=\s*(\S+)\s*$""").find(text)?.groupValues?.get(1)
+        ?: error("version.mk: TARGET_VERSION is missing")
+}
+val bundleVersion: Provider<String> = targetVersion.map { "$version+vkvideo.$it" }
 
 dependencies {
     implementation(libs.revanced.patcher)
@@ -39,7 +51,7 @@ val generatePatchBundleMetadata = tasks.register("generatePatchBundleMetadata") 
             """
             {
               "name": "vk-video-patches",
-              "version": "${project.version}",
+              "version": "${bundleVersion.get()}",
               "description": "ReVanced patches for VK Video",
               "targetPackage": "com.vk.vkvideo"
             }
@@ -56,7 +68,7 @@ tasks.register<Jar>("rvp") {
     manifest {
         attributes["Name"] = "vk-video-patches"
         attributes["Description"] = "ReVanced patches for VK Video"
-        attributes["Version"] = project.version.toString()
+        attributes["Version"] = bundleVersion.get()
         attributes["Timestamp"] = System.currentTimeMillis().toString()
         attributes["Source"] = "https://github.com/byDimasik/vk-video-revanced-patches"
         attributes["Author"] = "byDimasik"
