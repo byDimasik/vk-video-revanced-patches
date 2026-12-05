@@ -306,15 +306,19 @@ class E2eStructuralInvariantsTest {
     private fun indexAt() = method(SKIP_BUTTON_CLASS, ".method public static indexAt", "indexAt()")
     private fun constructor() = method(SKIP_STATE_CLASS, ".method public constructor <init>", "constructor")
 
-    /** The gate read: `iget-wide` of the settle end, compared with the position. */
+    /** The gate read: `iget-wide` of the settle end, guarded for 0 and held below. */
     private fun gateRead(body: String, position: String): Int {
         val read = body.indexOf(smali("iget-wide v10, p0, $SKIP_STATE_CLASS->settleEndMs:J"))
         assertTrue(read >= 0, "the settle gate does not read the end")
-        assertTrue(
-            Regex("""iget-wide v10, p0, \Q${smali(SKIP_STATE_CLASS)}\E->settleEndMs:J\s+cmp-long v8, $position, v10\s+if-ltz v8, :\w+""")
-                .containsMatchIn(body),
-            "the position is not held against the settle end",
-        )
+        // A disarmed end (0) must skip the gate: compare the end against zero.
+        val zero = body.indexOf("cmp-long v8, v10, v", read)
+        assertTrue(zero > read && zero - read < 300, "the gate does not check for a disarmed end")
+        assertTrue(body.indexOf("if-eqz v8, :gate_open", zero) > zero, "a zero end does not pass the gate")
+        val cmpat = body.indexOf("cmp-long v8, $position, v10", zero)
+        assertTrue(cmpat > zero && cmpat - zero < 900, "the position is not compared against the settle end")
+        // if-ltz = below the end; at/above must fall through, not hold.
+        val hold = body.indexOf("if-ltz v8, :", cmpat)
+        assertTrue(hold > cmpat && hold - cmpat < 80, "the position is not held below the settle end")
         return read
     }
 
@@ -356,7 +360,7 @@ class E2eStructuralInvariantsTest {
         // the discontinuity check below.
         assertTrue(tick.contains("if-eqz v2, :stalled"), "changed positions no longer reach the discontinuity check")
         // (position + tolerance) compared against the last position: a jump only arms
-        // when that sum is below the last position (if-ltz branches away otherwise).
+        // when that sum is below the last position (if-gez = at/above zero branches away).
         assertTrue(
             Regex(
                 """const-wide/16 v10, 1500\s+add-long v10, v3, v10\s+cmp-long v2, v10, v6\s+if-gez v2, :jumped\s+iput-wide v10, v14, \Q${smali(SKIP_STATE_CLASS)}\E->settleEndMs:J\s+const/4 v2, 0x0\s+iput v2, v14, \Q${smali(SKIP_STATE_CLASS)}\E->settleTicks:I""",
@@ -387,7 +391,7 @@ class E2eStructuralInvariantsTest {
         val gate = gateRead(indexAt, "v2")
         assertTrue(gate < indexAt.indexOf(smali("->segments:")), "the gate runs after the scan")
         assertTrue(indexAt.contains("const/4 v0, -0x1"), "indexAt no longer defaults to no label")
-        assertTrue(indexAt.contains(":none"), "the unsettled position does not return no label")
+        assertTrue(indexAt.contains("if-ltz v8, :none"), "the unsettled position does not return no label")
     }
 
     @Test
