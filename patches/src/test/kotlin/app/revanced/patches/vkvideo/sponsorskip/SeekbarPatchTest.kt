@@ -31,7 +31,7 @@ class SeekbarPatchTest {
             "apply no longer accepts a plain LayerDrawable",
         )
         val gate = apply.substringBefore("\n    :family\n")
-        assertTrue(gate.contains("goto :flat"), "the layer gate does not route a flat drawable to the wrapper")
+        assertTrue(gate.contains("if-nez v0, :family"), "the layer gate does not let a layer through and a flat one fall into :flat")
         assertTrue(
             gate.contains("Ljava/lang/Class;->getName()Ljava/lang/String;"),
             "the flat path is not logged with the drawable class",
@@ -72,7 +72,7 @@ class SeekbarPatchTest {
         val guard = apply.indexOf("instance-of v0, p1, Landroid/graphics/drawable/LayerDrawable;")
         val walk = apply.indexOf("getNumberOfLayers()I")
         assertTrue(guard > 0, "the layer guard is missing")
-        assertTrue(apply.contains("if-eqz v0, :family"), "a layer drawable does not reach the installer")
+        assertTrue(apply.contains("if-nez v0, :family"), "a layer drawable does not reach the installer")
         assertTrue(walk > guard, "the walk must follow the guard")
         val gate = apply.substringBefore("\n    :family\n")
         // A flat drawable is wrapped instead of being dropped, so the installer is reached
@@ -119,6 +119,9 @@ class SeekbarPatchTest {
         assertTrue(colourAt > 0 && flat.indexOf("->fraction:F") < colourAt && flat.indexOf("->fractionEnd:F") < colourAt,
             "the fractions are not written before the colour pick")
         assertTrue(flat.contains("->effective:I"), "the flat path does not fill the alpha multiplier")
+        // A flat wrapper is never the track instance (the track pass is skipped for it), so the
+        // flat draw must not branch on the track flag at all.
+        assertFalse(flat.contains("->track:Z"), "the flat path branches on a track flag it can never see")
     }
 
     @Test

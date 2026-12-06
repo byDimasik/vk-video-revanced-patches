@@ -3519,8 +3519,7 @@ private fun seekbarSectionsSmali(): String = """
         # So a flat drawable is the terminal state: wrap it in our own one-layer list, install it
         # on the bar, and let the ordinary walk wrap the layer (#118).
         instance-of v0, p1, Landroid/graphics/drawable/LayerDrawable;
-        if-eqz v0, :family
-        goto :flat
+        if-nez v0, :family
 
         :flat
         const/4 v10, 0x1

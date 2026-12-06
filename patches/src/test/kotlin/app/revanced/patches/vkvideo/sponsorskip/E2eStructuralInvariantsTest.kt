@@ -306,7 +306,7 @@ class E2eStructuralInvariantsTest {
         // :family: swapping these two was the silent bail on the owner's device.
         assertTrue(
             Regex(
-                """instance-of v0, p1, Landroid/graphics/drawable/LayerDrawable;\s+if-eqz v0, :family\s+goto :flat""",
+                """instance-of v0, p1, Landroid/graphics/drawable/LayerDrawable;\s+if-nez v0, :family\s+:flat""",
             ).containsMatchIn(apply),
             "a non-layer drawable no longer reaches the flat wrapper",
         )
