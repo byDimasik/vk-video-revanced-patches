@@ -25,7 +25,10 @@ import app.revanced.patches.vkvideo.util.PatchTestUtil.matchOrNull
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.TwoRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
+import com.android.tools.smali.dexlib2.iface.reference.FieldReference
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -430,6 +433,108 @@ class RealApkSponsorSkipTest {
                 "Lone/video/controls/views/seek/a;->a:Landroidx/appcompat/widget/AppCompatSeekBar;",
             "the page hook does not read the bar field",
         )
+    }
+
+    /**
+     * The tick's surface must come from the field the app itself fills with a View (#116).
+     * 2.0 moved the surface from `K` to `J` and re-pointed `K` at a RecyclerView holder;
+     * the blind `check-cast` on the `K` referent threw
+     * `ClassCastException: il0.b cannot be cast to View` in real browsing.
+     */
+    @Test
+    fun testTickSurfaceReferenceIsAViewOnRealApk() {
+        val apkFile = findApkFile()
+        val isStrictE2e = System.getProperty("vkvideo.e2e") == "true" || System.getenv("VKVIDEO_E2E") == "true"
+
+        if (isStrictE2e) {
+            check(apkFile != null && apkFile.exists()) {
+                "VK Video target APK snapshot (vkvideo-*.apk) not found in .cache"
+            }
+        } else {
+            assumeTrue(
+                apkFile != null && apkFile.exists(),
+                "Skipping RealApkSponsorSkipTest: VK Video target APK snapshot not found in .cache",
+            )
+        }
+
+        val patchedDir = Files.createTempDirectory("patched-sponsorskip-surface-test").toFile().apply { deleteOnExit() }
+        val constructor = BytecodePatchContext::class.java.getDeclaredConstructor(File::class.java, File::class.java)
+        constructor.isAccessible = true
+        val context = constructor.newInstance(apkFile, patchedDir)
+        context.initializeCache()
+        autoPlayApi = resolveAutoPlayApi(context.classDefs.toList())
+
+        // Measured before patching: the hook injection grows the frame and shifts the
+        // parameter window, so the pre-patch body is the only stable read.
+        // Resolve, from the holder hook body, which field it fills from its View-typed
+        // parameter (2.0: `J` gets the VideoTextureView, `K` gets the holder).
+        val holder = sponsorSkipHolderFingerprint.getMethod(context)
+        val parameters = holder.parameterTypes.map { it.toString() }
+        val paramWidth = 1 + parameters.sumOf { if (it == "J" || it == "D") 2 else 1 }
+        val firstParam = holder.implementation!!.registerCount - paramWidth + 1
+        val viewParam = firstParam + parameters.indexOf("Lcom/vk/libvideo/design/view/videotexture/VideoTextureView;")
+        assertTrue(viewParam >= firstParam, "the holder hook lost its VideoTextureView parameter: $parameters")
+
+        val holderInstructions = holder.getInstructions()
+        val surfaceFields = mutableSetOf<String>()
+        holderInstructions.forEachIndexed { index, instruction ->
+            val newRef = (instruction as? ReferenceInstruction)?.reference as? MethodReference
+            if (newRef?.definingClass != "Ljava/lang/ref/WeakReference;" || newRef.name != "<init>") return@forEachIndexed
+            if ((instruction as FiveRegisterInstruction).registerD != viewParam) return@forEachIndexed
+            val write = holderInstructions.drop(index + 1).firstOrNull { it.opcode == Opcode.IPUT_OBJECT }
+            val field = (write as? ReferenceInstruction)?.reference as? FieldReference ?: return@forEachIndexed
+            if (field.definingClass == "Lcom/vk/libvideo/autoplay/VideoAutoPlay;") surfaceFields += field.name
+        }
+        assertEquals(
+            setOf("J"),
+            surfaceFields,
+            "the holder hook no longer stores the surface view in J",
+        )
+
+        applyPatches(context, sponsorSkipPatch)
+
+        val engine = context.classDefs.first { it.type == SKIP_ENGINE_CLASS }
+        val surface = engine.methods.firstOrNull { it.name == "surfaceOf" }
+            ?: error("the engine has no surfaceOf helper")
+        val tick = engine.methods.first { it.name == "tick" }
+
+        // The helper reads that field first; the tick itself must not read a raw field.
+        val readFields = surface!!.implementation?.instructions?.toList().orEmpty()
+            .filter { it.opcode == Opcode.IGET_OBJECT }
+            .mapNotNull { (it as? ReferenceInstruction)?.reference as? FieldReference }
+            .filter { it.definingClass == "Lcom/vk/libvideo/autoplay/VideoAutoPlay;" }
+            .map { it.name }
+        assertEquals("J", readFields.firstOrNull(), "surfaceOf must read the View-bearing field first, saw $readFields")
+        val tickVideoFields = tick.implementation?.instructions?.toList().orEmpty()
+            .filter { it.opcode == Opcode.IGET_OBJECT }
+            .mapNotNull { (it as? ReferenceInstruction)?.reference as? FieldReference }
+            .filter { it.definingClass == "Lcom/vk/libvideo/autoplay/VideoAutoPlay;" }
+            .map { it.name }
+        assertTrue(tickVideoFields.isEmpty(), "tick still reads VideoAutoPlay fields directly: $tickVideoFields")
+
+        // Every View cast in the helper and the tick is instanceof-guarded, so an
+        // unexpected referent degrades the patch instead of killing the app.
+        assertGuardedViewCast(surface, "surfaceOf")
+        assertGuardedViewCast(tick, "tick")
+    }
+
+    private fun assertGuardedViewCast(
+        method: com.android.tools.smali.dexlib2.iface.Method,
+        name: String,
+    ) {
+        val instructions = method.implementation?.instructions?.toList().orEmpty()
+        instructions.forEachIndexed { index, instruction ->
+            if (instruction.opcode != Opcode.CHECK_CAST) return@forEachIndexed
+            if ((instruction as ReferenceInstruction).reference.toString() != "Landroid/view/View;") return@forEachIndexed
+            val register = (instruction as OneRegisterInstruction).registerA
+            val guarded = (maxOf(0, index - 4) until index).any { back ->
+                val candidate = instructions[back]
+                candidate.opcode == Opcode.INSTANCE_OF &&
+                    (candidate as ReferenceInstruction).reference.toString() == "Landroid/view/View;" &&
+                    (candidate as TwoRegisterInstruction).registerB == register
+            }
+            assertTrue(guarded, "$name casts r$register to View without an instance-of guard")
+        }
     }
 
     /** `setId(index, id)` pairs of a layer constructor, resolved from the constant loads into their registers. */
