@@ -12,7 +12,7 @@ Lapp/revanced/extension/sponsorskip/PlayedSections;#getOpacity()I	if-ne
 Lapp/revanced/extension/sponsorskip/PlayedSections;#onBoundsChange(Landroid/graphics/Rect;)V	if-eqz,if-gtz
 Lapp/revanced/extension/sponsorskip/PlayedSections;#setAlpha(I)V	if-eqz
 Lapp/revanced/extension/sponsorskip/Rules;#classify(JLjava/lang/String;IJJ)I	if-eqz,if-eqz,if-nez,if-nez,if-nez,if-nez,if-nez,if-nez,if-nez,if-nez,if-nez,if-gez,if-eqz
-Lapp/revanced/extension/sponsorskip/SeekbarSections;#apply(Landroid/view/View;Landroid/graphics/drawable/Drawable;)V	if-eqz,if-nez,if-eqz,if-lez,if-ge,if-ne,if-gez,if-ge,if-eqz,if-eqz,if-eqz,if-nez,if-eqz,if-eqz,if-eqz,if-nez,if-ltz,if-eqz,if-ge,if-ne,if-gez,if-eqz,if-eqz,if-eqz,if-nez,if-eqz,if-eqz,if-eqz,if-nez
+Lapp/revanced/extension/sponsorskip/SeekbarSections;#apply(Landroid/view/View;Landroid/graphics/drawable/Drawable;)V	if-eqz,if-nez,if-lez,if-ge,if-ne,if-gez,if-ge,if-eqz,if-eqz,if-eqz,if-nez,if-eqz,if-nez,if-ltz,if-eqz,if-ge,if-ne,if-gez,if-eqz,if-eqz,if-eqz,if-nez,if-eqz,if-nez
 Lapp/revanced/extension/sponsorskip/SeekbarSections;#invalidate()V	if-eqz,if-eqz
 Lapp/revanced/extension/sponsorskip/SeekbarSections;#rebind(Landroid/view/View;)V	if-eqz,if-nez,if-eqz,if-eqz
 Lapp/revanced/extension/sponsorskip/SeekbarSections;#resume(Landroid/view/View;)V	if-nez,if-eqz,if-eqz

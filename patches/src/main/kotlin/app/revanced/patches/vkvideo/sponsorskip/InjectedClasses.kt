@@ -3388,10 +3388,21 @@ private fun seekbarSectionsSmali(): String = """
 
         if-eqz p1, :return
         invoke-static {p0}, $SEEK_SECTIONS_CLASS;->watch(Landroid/view/View;)V
-        instance-of v0, p1, Lyr7/c;
+        # The layer walk below is class-agnostic and PlayedSections wraps any Drawable, so any
+        # layer container is enough. The app's obfuscated families (yr7/c, is7/c) are not built
+        # on every ART level — Android 17 hands over a plain framework layer, and gating on the
+        # names made the installer bail silently there (#118).
+        instance-of v0, p1, Landroid/graphics/drawable/LayerDrawable;
         if-nez v0, :family
-        instance-of v0, p1, Lis7/c;
-        if-eqz v0, :return
+        invoke-virtual {p1}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
+        move-result-object v0
+        invoke-virtual {v0}, Ljava/lang/Class;->getName()Ljava/lang/String;
+        move-result-object v0
+        const-string v1, "no layer: "
+        invoke-virtual {v1, v0}, Ljava/lang/String;->concat(Ljava/lang/String;)Ljava/lang/String;
+        move-result-object v0
+        invoke-static {v0}, $SKIP_ENGINE_CLASS;->log(Ljava/lang/String;)V
+        return-void
 
         :family
         const-string v0, "apply"
@@ -3453,13 +3464,7 @@ private fun seekbarSectionsSmali(): String = """
         :wrap
         instance-of v5, v8, $PLAYED_SECTIONS_CLASS;
         if-nez v5, :reuse
-        instance-of v5, v8, Lis7/b;
-        if-eqz v5, :rect
         goto :create
-
-        :rect
-        instance-of v5, v8, Lyr7/b;
-        if-eqz v5, :return
 
         :create
         new-instance v9, $PLAYED_SECTIONS_CLASS;
@@ -3547,13 +3552,7 @@ private fun seekbarSectionsSmali(): String = """
         :track_type
         instance-of v5, v6, $PLAYED_SECTIONS_CLASS;
         if-nez v5, :track_reuse
-        instance-of v5, v6, Lis7/b;
-        if-eqz v5, :track_rect
         goto :track_wrap
-
-        :track_rect
-        instance-of v5, v6, Lyr7/b;
-        if-eqz v5, :return
 
         :track_wrap
         const-string v1, "twrap"

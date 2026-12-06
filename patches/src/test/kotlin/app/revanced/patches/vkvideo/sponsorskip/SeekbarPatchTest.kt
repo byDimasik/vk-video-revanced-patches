@@ -24,13 +24,34 @@ class SeekbarPatchTest {
     }
 
     @Test
-    fun `apply requires a clip layer and a known inner drawable`() {
+    fun `apply gates on a layer container, not on the obfuscated app families`() {
+        val apply = sources[SEEK_SECTIONS_CLASS]!!.substringAfter(".method public static apply")
+        assertTrue(
+            apply.contains("instance-of v0, p1, Landroid/graphics/drawable/LayerDrawable;"),
+            "apply no longer accepts a plain LayerDrawable",
+        )
+        val gate = apply.substringBefore("\n    :family\n")
+        assertTrue(gate.contains("if-nez v0, :family"), "the layer gate does not bail on a non-layer drawable")
+        assertTrue(
+            gate.contains("Ljava/lang/Class;->getName()Ljava/lang/String;"),
+            "the gate miss is not logged with the drawable class",
+        )
+        listOf("Lyr7/c;", "Lis7/c;").forEach {
+            assertFalse(gate.contains("instance-of v0, p1, $it"), "$it is still a hard gate in apply")
+        }
+    }
+
+    @Test
+    fun `apply requires a clip layer and wraps any inner drawable`() {
         val apply = sources[SEEK_SECTIONS_CLASS]!!.substringAfter(".method public static apply")
         assertTrue(apply.contains("instance-of v6, v5, Landroid/graphics/drawable/ClipDrawable;"), "the clip check is missing")
         assertTrue(apply.contains("getDrawable()Landroid/graphics/drawable/Drawable;"), "the inner drawable is not read")
+        val wrap = apply.substringAfter("\n    :wrap\n")
         listOf("Lis7/b;", "Lyr7/b;").forEach {
-            assertTrue(apply.contains("instance-of v5, v8, $it"), "the inner type check for $it is missing")
+            assertFalse(wrap.contains("instance-of v5, v8, $it"), "the inner type $it is still a hard requirement")
         }
+        assertTrue(wrap.contains("if-nez v5, :reuse"), "the re-entry guard is missing")
+        assertTrue(wrap.contains(":create"), "the inner drawable is not wrapped")
         assertTrue(apply.contains("addLayer(Landroid/graphics/drawable/Drawable;)V"), "the no-clip fallback adds no layer")
         val add = apply.substringAfter("\n    :add\n")
         assertTrue(add.contains("if-ltz v5, :add_new"), "the fallback re-adds on every call")
@@ -51,13 +72,13 @@ class SeekbarPatchTest {
     @Test
     fun `apply rejects foreign drawables and a missing active state`() {
         val apply = sources[SEEK_SECTIONS_CLASS]!!.substringAfter(".method public static apply")
-        val composite = apply.indexOf("instance-of v0, p1, Lyr7/c;")
-        val page = apply.indexOf("instance-of v0, p1, Lis7/c;")
+        val guard = apply.indexOf("instance-of v0, p1, Landroid/graphics/drawable/LayerDrawable;")
         val walk = apply.indexOf("getNumberOfLayers()I")
-        assertTrue(composite > 0 && page > composite, "the family guards are missing")
-        assertTrue(apply.contains("if-nez v0, :family"), "a composite drawable does not reach the installer")
-        assertTrue(apply.contains("if-eqz v0, :return"), "a foreign drawable is not rejected")
-        assertTrue(walk > page, "the walk must follow the family guard")
+        assertTrue(guard > 0, "the layer guard is missing")
+        assertTrue(apply.contains("if-nez v0, :family"), "a layer drawable does not reach the installer")
+        assertTrue(walk > guard, "the walk must follow the guard")
+        val gate = apply.substringBefore("\n    :family\n")
+        assertTrue(gate.contains("return-void"), "a foreign drawable is not rejected")
         assertFalse(apply.contains("$SKIP_ENGINE_CLASS->active()"), "apply still bails on a missing state")
     }
 
@@ -302,15 +323,15 @@ class SeekbarPatchTest {
     }
 
     @Test
-    fun `the track pass unwraps a clip and reuses before the type guard`() {
+    fun `the track pass unwraps a clip and reuses before wrapping`() {
         val track = sources[SEEK_SECTIONS_CLASS]!!.substringAfter(":track_walked")
         assertTrue(track.contains("instance-of v5, v6, Landroid/graphics/drawable/ClipDrawable;"), "the track clip check is missing")
         assertTrue(track.contains("ClipDrawable;->getDrawable()Landroid/graphics/drawable/Drawable;"), "the track inner is not unwrapped")
         val reuse = track.indexOf("instance-of v5, v6, $PLAYED_SECTIONS_CLASS")
-        val round = track.indexOf("instance-of v5, v6, Lis7/b;")
-        assertTrue(reuse in 0 until round, "the reuse guard must precede the type guard")
+        val wrap = track.indexOf("\n    :track_wrap")
+        assertTrue(reuse in 0 until wrap, "the reuse guard must precede the wrap")
         listOf("Lis7/b;", "Lyr7/b;").forEach {
-            assertTrue(track.contains("instance-of v5, v6, $it"), "the track inner check for $it is missing")
+            assertFalse(track.contains("instance-of v5, v6, $it"), "the track still requires $it")
         }
     }
 
