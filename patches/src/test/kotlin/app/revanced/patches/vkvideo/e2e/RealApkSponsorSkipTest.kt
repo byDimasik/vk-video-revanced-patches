@@ -18,6 +18,7 @@ import app.revanced.patches.vkvideo.sponsorskip.sponsorSkipHolderFingerprint
 import app.revanced.patches.vkvideo.sponsorskip.sponsorSkipViewAttachedFingerprint
 import app.revanced.patches.vkvideo.sponsorskip.sponsorSkipViewSetupFingerprint
 import app.revanced.patches.vkvideo.util.PatchTestUtil.applyPatches
+import app.revanced.patches.vkvideo.util.PatchTestUtil.createBytecodeContext
 import app.revanced.patches.vkvideo.util.PatchTestUtil.getInstructions
 import app.revanced.patches.vkvideo.util.PatchTestUtil.getMethod
 import app.revanced.patches.vkvideo.util.PatchTestUtil.initializeCache
@@ -33,8 +34,10 @@ import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
+import org.opentest4j.AssertionFailedError
 import java.io.File
 import java.nio.file.Files
 
@@ -528,18 +531,71 @@ class RealApkSponsorSkipTest {
             if ((instruction as ReferenceInstruction).reference.toString() != "Landroid/view/View;") return@forEachIndexed
             val register = (instruction as OneRegisterInstruction).registerA
             // Shape: instance-of rX, r<register>, View; if-eqz rX, :past; check-cast r<register>.
-            // The failed type test must branch forward, past the cast.
+            // `if-eqz` is the emitted polarity: instance-of returns 0 on a non-View, so the
+            // failed test must branch *past* the cast. Check the resolved target, not just
+            // the sign of the offset — a forward branch can still land on the cast itself.
             val branch = instructions.getOrNull(index - 1)
             val test = instructions.getOrNull(index - 2)
+            var address = 0
+            val addresses = instructions.map { val here = address; address += it.codeUnits; here }
+            val target = if (branch != null) {
+                addresses[index - 1] + (branch as com.android.tools.smali.dexlib2.iface.instruction.OffsetInstruction).codeOffset
+            } else {
+                null
+            }
+            val targetIndex = if (target != null) addresses.indexOfFirst { it == target } else -1
             val guarded = branch != null && test != null &&
-                branch.opcode in setOf(Opcode.IF_EQZ, Opcode.IF_NEZ) &&
+                branch.opcode == Opcode.IF_EQZ &&
                 test.opcode == Opcode.INSTANCE_OF &&
                 (test as ReferenceInstruction).reference.toString() == "Landroid/view/View;" &&
                 (test as TwoRegisterInstruction).registerB == register &&
                 (test as TwoRegisterInstruction).registerA == (branch as OneRegisterInstruction).registerA &&
-                (branch as com.android.tools.smali.dexlib2.iface.instruction.OffsetInstruction).codeOffset > 0
+                targetIndex > index
             assertTrue(guarded, "$name casts r$register to View without a bypassing instance-of guard")
         }
+    }
+
+    @Test
+    fun testGuardedViewCastShape() {
+        val context = createBytecodeContext(
+            """
+            .class public final LProbe;
+            .super Ljava/lang/Object;
+
+            .method public static good(Ljava/lang/Object;)V
+                .registers 3
+                instance-of v1, p0, Landroid/view/View;
+                if-eqz v1, :past
+                check-cast p0, Landroid/view/View;
+                :past
+                return-void
+            .end method
+
+            .method public static reversed(Ljava/lang/Object;)V
+                .registers 3
+                instance-of v1, p0, Landroid/view/View;
+                if-nez v1, :past
+                check-cast p0, Landroid/view/View;
+                :past
+                return-void
+            .end method
+
+            .method public static ontoCast(Ljava/lang/Object;)V
+                .registers 3
+                instance-of v1, p0, Landroid/view/View;
+                if-eqz v1, :cast
+                :cast
+                check-cast p0, Landroid/view/View;
+                return-void
+            .end method
+            """,
+        )
+        val probe = context.classDefs.first { it.type == "LProbe;" }
+        fun method(name: String) = probe.methods.first { it.name == name }
+
+        assertGuardedViewCast(method("good"), "good")
+        assertThrows(AssertionFailedError::class.java) { assertGuardedViewCast(method("reversed"), "reversed") }
+        assertThrows(AssertionFailedError::class.java) { assertGuardedViewCast(method("ontoCast"), "ontoCast") }
     }
 
     /** `setId(index, id)` pairs of a layer constructor, resolved from the constant loads into their registers. */
