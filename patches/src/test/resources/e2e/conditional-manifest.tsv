@@ -39,7 +39,7 @@ Lapp/revanced/extension/sponsorskip/SkipEngine;#findBar(Landroid/view/View;I)Lan
 Lapp/revanced/extension/sponsorskip/SkipEngine;#onMain()Z	if-eq
 Lapp/revanced/extension/sponsorskip/SkipEngine;#onRelease(Lp73/a;)V	if-nez
 Lapp/revanced/extension/sponsorskip/SkipEngine;#onSeek(Ljava/lang/Object;J)V	if-nez,if-eqz
-Lapp/revanced/extension/sponsorskip/SkipEngine;#onVideoChanged(Lp73/a;Lcom/vk/dto/common/VideoFile;)V	if-eqz,if-nez,if-eqz,if-eqz,if-ge,if-ltz,if-eq,if-eqz,if-eqz
+Lapp/revanced/extension/sponsorskip/SkipEngine;#onVideoChanged(Lp73/a;Lcom/vk/dto/common/VideoFile;)V	if-eqz,if-nez,if-eqz,if-eqz,if-ge,if-ltz,if-eq,if-eqz
 Lapp/revanced/extension/sponsorskip/SkipEngine;#onViewAttached(Lp73/a;Landroid/view/View;)V	if-eqz,if-eqz,if-eqz,if-nez,if-eqz,if-eqz
 Lapp/revanced/extension/sponsorskip/SkipEngine;#pairAlive(Lp73/a;Lcom/vk/dto/common/VideoFile;)Z	if-eqz,if-eqz,if-eqz,if-eq
 Lapp/revanced/extension/sponsorskip/SkipEngine;#postMain(Ljava/lang/Runnable;)V	if-eqz
@@ -54,7 +54,8 @@ Lapp/revanced/extension/sponsorskip/SkipEngine;#revive()V	if-nez,if-eqz,if-eqz,i
 Lapp/revanced/extension/sponsorskip/SkipEngine;#skip(Lapp/revanced/extension/sponsorskip/SkipEngine$State;IZ)V	if-eqz,if-ge,if-ltz,if-eqz,if-nez,if-eqz,if-nez,if-ltz,if-lez,if-gez,if-eqz,if-eqz,if-eqz,if-gtz
 Lapp/revanced/extension/sponsorskip/SkipEngine;#stale(Lapp/revanced/extension/sponsorskip/SkipEngine$State;Lp73/a;)V	if-eqz,if-ne,if-ne
 Lapp/revanced/extension/sponsorskip/SkipEngine;#stop(Lapp/revanced/extension/sponsorskip/SkipEngine$State;)V	if-eqz,if-eqz,if-eqz,if-eqz,if-eqz,if-eqz,if-eqz
-Lapp/revanced/extension/sponsorskip/SkipEngine;#tick(Lapp/revanced/extension/sponsorskip/SkipEngine$State;)V	if-eqz,if-eqz,if-nez,if-eqz,if-nez,if-gtz,if-eqz,if-eqz,if-eqz,if-eqz,if-eqz,if-nez,if-eqz,if-nez,if-eqz,if-eqz,if-lez,if-nez,if-nez,if-eqz,if-eqz,if-nez,if-eqz,if-eqz,if-lez,if-eqz,if-lez,if-eqz,if-eqz,if-gez,if-gtz,if-nez,if-lt,if-nez,if-nez,if-eqz,if-ltz,if-eqz,if-eqz
+Lapp/revanced/extension/sponsorskip/SkipEngine;#surfaceOf(Lp73/a;)Landroid/view/View;	if-eqz,if-eqz,if-eqz,if-eqz,if-eqz,if-eqz,if-eqz
+Lapp/revanced/extension/sponsorskip/SkipEngine;#tick(Lapp/revanced/extension/sponsorskip/SkipEngine$State;)V	if-eqz,if-eqz,if-eqz,if-nez,if-eqz,if-nez,if-gtz,if-eqz,if-eqz,if-eqz,if-eqz,if-nez,if-eqz,if-nez,if-eqz,if-eqz,if-lez,if-nez,if-nez,if-eqz,if-eqz,if-nez,if-eqz,if-eqz,if-lez,if-eqz,if-lez,if-eqz,if-eqz,if-gez,if-gtz,if-nez,if-lt,if-nez,if-nez,if-eqz,if-ltz,if-eqz,if-eqz
 Lapp/revanced/extension/sponsorskip/SkipEngine;#trace(Ljava/lang/String;Landroid/view/View;)V	if-eqz,if-eqz,if-eqz
 Lapp/revanced/extension/sponsorskip/SkipEngine;#truthVideo(Lp73/a;Lcom/vk/dto/common/VideoFile;)Lcom/vk/dto/common/VideoFile;	if-nez
 Lapp/revanced/extension/sponsorskip/SkipEngine;#videoOf(Lp73/a;)Lcom/vk/dto/common/VideoFile;	if-eqz,if-eqz

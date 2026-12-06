@@ -143,7 +143,7 @@ internal val requiredMethods = mapOf(
         "onVideoChanged:2", "onViewAttached:2", "onRelease:1", "tick:1", "onSeek:2", "skip:3",
         "rememberView:2", "viewOf:1", "redraw:1", "stateOf:1", "put:2", "clear:1", "stop:1", "active:0", "rearm:2",
         "reload:1", "rememberVideo:2", "videoOf:1", "truthVideo:2", "postVideo:2", "rememberBar:1", "findBar:2", "revive:0", "onMain:0", "mainHandler:0", "postMain:1", "trace:2", "log:1", "logInt:2",
-        "pairAlive:2", "videoAlive:2", "attachedTo:1", "stale:2",
+        "pairAlive:2", "videoAlive:2", "attachedTo:1", "stale:2", "surfaceOf:1",
     ),
     SKIP_MAIN_CLASS to listOf("<init>:5", "run:0"),
     SKIP_BUTTON_CLASS to listOf("show:2", "hide:1", "dp:2", "minWidth:2", "place:1", "textColor:0", "anchorOf:1", "follow:1", "onPage:1", "owns:1", "indexAt:1", "dbg:4"),
@@ -1058,12 +1058,10 @@ private fun skipEngineSmali(): String = """
         invoke-virtual {v0, v4, v5}, Ljava/lang/StringBuilder;->append(J)Ljava/lang/StringBuilder;
         const-string v3, " katt="
         invoke-virtual {v0, v3}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-        check-cast v2, Lcom/vk/libvideo/autoplay/VideoAutoPlay;
-        iget-object v2, v2, Lcom/vk/libvideo/autoplay/VideoAutoPlay;->K:Ljava/lang/ref/WeakReference;
-        if-eqz v2, :nok
-        invoke-virtual {v2}, Ljava/lang/ref/Reference;->get()Ljava/lang/Object;
+        instance-of v3, v2, Lcom/vk/libvideo/autoplay/VideoAutoPlay;
+        if-eqz v3, :nok
+        invoke-static {v2}, $SKIP_ENGINE_CLASS;->surfaceOf(Lp73/a;)Landroid/view/View;
         move-result-object v2
-        check-cast v2, Landroid/view/View;
         if-eqz v2, :nok
         invoke-virtual {v2}, Landroid/view/View;->isAttachedToWindow()Z
         move-result v3
@@ -1329,11 +1327,8 @@ private fun skipEngineSmali(): String = """
         invoke-direct {v11, v10}, $SKIP_TICK_CLASS;-><init>($SKIP_STATE_CLASS;)V
         iput-object v11, v10, $SKIP_STATE_CLASS->tick:Ljava/lang/Runnable;
         check-cast v0, Lcom/vk/libvideo/autoplay/VideoAutoPlay;
-        iget-object v12, v0, Lcom/vk/libvideo/autoplay/VideoAutoPlay;->K:Ljava/lang/ref/WeakReference;
-        if-eqz v12, :attached
-        invoke-virtual {v12}, Ljava/lang/ref/Reference;->get()Ljava/lang/Object;
+        invoke-static {v0}, $SKIP_ENGINE_CLASS;->surfaceOf(Lp73/a;)Landroid/view/View;
         move-result-object v12
-        check-cast v12, Landroid/view/View;
         if-eqz v12, :attached
         invoke-static {v0, v12}, $SKIP_ENGINE_CLASS;->rememberView(Lp73/a;Landroid/view/View;)V
 
@@ -1845,6 +1840,48 @@ private fun skipEngineSmali(): String = """
         return-void
     .end method
 
+    # The controller's player surface. 2.0 keeps the surface in J and the RecyclerView
+    # holder in K (1.x kept the surface itself in K, so an unguarded K read now throws
+    # `il0.b cannot be cast to View`, issue #116). Accept a View from either field, or
+    # the holder's itemView; an unexpected referent reads as "no surface", never a crash.
+    .method public static surfaceOf(Lp73/a;)Landroid/view/View;
+        .registers 4
+
+        if-eqz p0, :none
+        instance-of v0, p0, Lcom/vk/libvideo/autoplay/VideoAutoPlay;
+        if-eqz v0, :none
+        check-cast p0, Lcom/vk/libvideo/autoplay/VideoAutoPlay;
+        iget-object v0, p0, Lcom/vk/libvideo/autoplay/VideoAutoPlay;->J:Ljava/lang/ref/WeakReference;
+        if-eqz v0, :k
+        invoke-virtual {v0}, Ljava/lang/ref/Reference;->get()Ljava/lang/Object;
+        move-result-object v0
+        instance-of v1, v0, Landroid/view/View;
+        if-eqz v1, :k
+        check-cast v0, Landroid/view/View;
+        return-object v0
+
+        :k
+        iget-object v0, p0, Lcom/vk/libvideo/autoplay/VideoAutoPlay;->K:Ljava/lang/ref/WeakReference;
+        if-eqz v0, :none
+        invoke-virtual {v0}, Ljava/lang/ref/Reference;->get()Ljava/lang/Object;
+        move-result-object v0
+        instance-of v1, v0, Landroid/view/View;
+        if-eqz v1, :holder
+        check-cast v0, Landroid/view/View;
+        return-object v0
+
+        :holder
+        instance-of v1, v0, Landroidx/recyclerview/widget/RecyclerView${'$'}c0;
+        if-eqz v1, :none
+        check-cast v0, Landroidx/recyclerview/widget/RecyclerView${'$'}c0;
+        iget-object v0, v0, Landroidx/recyclerview/widget/RecyclerView${'$'}c0;->a:Landroid/view/View;
+        return-object v0
+
+        :none
+        const/4 v0, 0x0
+        return-object v0
+    .end method
+
     .method public static tick($SKIP_STATE_CLASS;)V
         .registers 20
         .param p0, "state"
@@ -1853,6 +1890,8 @@ private fun skipEngineSmali(): String = """
         if-eqz v14, :return
         iget-object v0, v14, $SKIP_STATE_CLASS->controller:Lp73/a;
         if-eqz v0, :return
+        instance-of v1, v0, Lcom/vk/libvideo/autoplay/VideoAutoPlay;
+        if-eqz v1, :return
         check-cast v0, Lcom/vk/libvideo/autoplay/VideoAutoPlay;
         # One state belongs to one video identity. When the controller has moved on
         # (channel switch, preload hand-off, a fresh VideoFile instance for the same
@@ -1885,11 +1924,8 @@ private fun skipEngineSmali(): String = """
         # button itself (a handoff detaches the surface while the button survives).
         :no_reload
         const/4 v1, 0x0
-        iget-object v2, v0, Lcom/vk/libvideo/autoplay/VideoAutoPlay;->K:Ljava/lang/ref/WeakReference;
-        if-eqz v2, :no_k
-        invoke-virtual {v2}, Ljava/lang/ref/Reference;->get()Ljava/lang/Object;
+        invoke-static {v0}, $SKIP_ENGINE_CLASS;->surfaceOf(Lp73/a;)Landroid/view/View;
         move-result-object v2
-        check-cast v2, Landroid/view/View;
         if-eqz v2, :no_k
         iput-object v2, v14, $SKIP_STATE_CLASS->view:Landroid/view/View;
         invoke-virtual {v2}, Landroid/view/View;->isAttachedToWindow()Z
