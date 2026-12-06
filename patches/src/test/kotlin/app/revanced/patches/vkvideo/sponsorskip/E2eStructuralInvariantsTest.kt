@@ -20,6 +20,16 @@ class E2eStructuralInvariantsTest {
     /** The descriptor constants already end in `;`, so a following `;` doubles it. */
     private fun smali(text: String): String = text.replace(";;", ";")
 
+    /** The draw edge is the stored fraction times the bar width, not the raw fraction. */
+    private fun pixelBeforeDraw(body: String): Boolean {
+        val left = body.indexOf("->fraction:F")
+        val leftMul = body.indexOf("mul-float/2addr v7, v12", left)
+        val right = body.indexOf("->fractionEnd:F")
+        val rightMul = body.indexOf("mul-float/2addr v9, v12", right)
+        val draw = body.indexOf("drawRect(FFFFLandroid/graphics/Paint;)V")
+        return left in 0..leftMul && right in 0..rightMul && rightMul < draw
+    }
+
     private fun method(descriptor: String, prefix: String, name: String): String {
         val source = sponsorSkipSources()[descriptor]!!
         assertTrue(source.contains(prefix), "$descriptor no longer declares $name")
@@ -296,7 +306,7 @@ class E2eStructuralInvariantsTest {
         // :family: swapping these two was the silent bail on the owner's device.
         assertTrue(
             Regex(
-                """instance-of v0, p1, Landroid/graphics/drawable/LayerDrawable;\s+if-nez v0, :flat\s+goto :family""",
+                """instance-of v0, p1, Landroid/graphics/drawable/LayerDrawable;\s+if-eqz v0, :family\s+goto :flat""",
             ).containsMatchIn(apply),
             "a non-layer drawable no longer reaches the flat wrapper",
         )
@@ -308,7 +318,7 @@ class E2eStructuralInvariantsTest {
         assertTrue(flat.contains("LayerDrawable;->setId(II)V"), "the synthetic layer gets no id")
         assertTrue(flat.contains("move-object p1, v2"), "the wrapper does not replace the inspected drawable")
         // One synthetic layer has no separate background: the track pass would double-paint.
-        assertTrue(apply.contains("if-eqz v10, :no_track"), "the flat install still runs the track pass")
+        assertTrue(apply.contains("if-nez v10, :no_track"), "the flat install still runs the track pass")
     }
 
     @Test
@@ -331,7 +341,7 @@ class E2eStructuralInvariantsTest {
             flat.indexOf("->colour()I") > flat.indexOf("->fractionEnd:F"),
             "the colour is picked before the end fraction exists",
         )
-        assertTrue(flat.contains("->NATIVE:I"), "native-coloured bands are painted")
+        assertTrue(pixelBeforeDraw(flat), "the normalised fractions are not scaled to pixels before drawRect")
         assertTrue(flat.contains("drawRect(FFFFLandroid/graphics/Paint;)V"), "the bands are not drawn")
         assertTrue(flat.contains("invoke-virtual {v1, v0}, Landroid/graphics/drawable/Drawable;->draw(Landroid/graphics/Canvas;)V"), "the source replay is gone")
     }

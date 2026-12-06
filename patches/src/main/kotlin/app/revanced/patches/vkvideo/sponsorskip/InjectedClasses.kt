@@ -3186,28 +3186,29 @@ private fun playedSectionsSmali(): String = """
         :loop
         if-ge v2, v1, :done
         aget-object v5, v0, v2
+        # colour() compares the fractions against segment/duration ratios, so they are
+        # stored normalised; the pixel edges are derived from them for the draw only.
         iget-wide v3, v5, $SEGMENT_CLASS;->startMs:J
         long-to-float v3, v3
         long-to-float v4, v13
         div-float/2addr v3, v4
-        mul-float/2addr v3, v12
         iput v3, v15, $PLAYED_SECTIONS_CLASS;->fraction:F
         iget-wide v3, v5, $SEGMENT_CLASS;->endMs:J
         long-to-float v3, v3
         long-to-float v4, v13
         div-float/2addr v3, v4
-        mul-float/2addr v3, v12
         iput v3, v15, $PLAYED_SECTIONS_CLASS;->fractionEnd:F
         invoke-direct {v15}, $PLAYED_SECTIONS_CLASS;->colour()I
         move-result v4
-        # Same rule as drawRects: a native-coloured band is left to the bar itself.
-        sget v3, $PLAYED_SECTIONS_CLASS;->NATIVE:I
-        if-ne v4, v3, :next
+        # A flat wrapper is always the progress layer (never track), and drawRects paints
+        # every colour in that mode — including the native fallback.
         iget v3, v15, $PLAYED_SECTIONS_CLASS;->effective:I
         invoke-virtual {v11, v4}, Landroid/graphics/Paint;->setColor(I)V
         invoke-virtual {v11, v3}, Landroid/graphics/Paint;->setAlpha(I)V
         iget v7, v15, $PLAYED_SECTIONS_CLASS;->fraction:F
+        mul-float/2addr v7, v12
         iget v9, v15, $PLAYED_SECTIONS_CLASS;->fractionEnd:F
+        mul-float/2addr v9, v12
         invoke-virtual/range {v6 .. v11}, Landroid/graphics/Canvas;->drawRect(FFFFLandroid/graphics/Paint;)V
 
         :next
@@ -3518,8 +3519,8 @@ private fun seekbarSectionsSmali(): String = """
         # So a flat drawable is the terminal state: wrap it in our own one-layer list, install it
         # on the bar, and let the ordinary walk wrap the layer (#118).
         instance-of v0, p1, Landroid/graphics/drawable/LayerDrawable;
-        if-nez v0, :flat
-        goto :family
+        if-eqz v0, :family
+        goto :flat
 
         :flat
         const/4 v10, 0x1
@@ -3658,7 +3659,7 @@ private fun seekbarSectionsSmali(): String = """
         # A flat install is a single synthetic layer: there is no separate background layer
         # for the track pass to wrap, and wrapping the same source twice would paint every
         # band twice.
-        if-eqz v10, :no_track
+        if-nez v10, :no_track
 
         const/4 v0, -0x1
         const/4 v4, 0x0
