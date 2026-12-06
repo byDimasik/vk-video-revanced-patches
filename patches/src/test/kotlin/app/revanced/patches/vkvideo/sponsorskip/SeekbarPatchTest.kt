@@ -36,8 +36,9 @@ class SeekbarPatchTest {
             gate.contains("Ljava/lang/Class;->getName()Ljava/lang/String;"),
             "the gate miss is not logged with the drawable class",
         )
-        listOf("Lyr7/c;", "Lis7/c;").forEach {
-            assertFalse(gate.contains("instance-of v0, p1, $it"), "$it is still a hard gate in apply")
+        // Whole body, not just the region before `:family`: a restored gate after it must fail too.
+        listOf("Lyr7/c;", "Lis7/c;", "Lyr7/b;", "is7/b;").forEach {
+            assertFalse(apply.contains(it), "$it is still a hard requirement in apply")
         }
     }
 
@@ -46,12 +47,8 @@ class SeekbarPatchTest {
         val apply = sources[SEEK_SECTIONS_CLASS]!!.substringAfter(".method public static apply")
         assertTrue(apply.contains("instance-of v6, v5, Landroid/graphics/drawable/ClipDrawable;"), "the clip check is missing")
         assertTrue(apply.contains("getDrawable()Landroid/graphics/drawable/Drawable;"), "the inner drawable is not read")
-        val wrap = apply.substringAfter("\n    :wrap\n")
-        listOf("Lis7/b;", "Lyr7/b;").forEach {
-            assertFalse(wrap.contains("instance-of v5, v8, $it"), "the inner type $it is still a hard requirement")
-        }
-        assertTrue(wrap.contains("if-nez v5, :reuse"), "the re-entry guard is missing")
-        assertTrue(wrap.contains(":create"), "the inner drawable is not wrapped")
+        assertTrue(apply.contains("if-nez v5, :reuse"), "the re-entry guard is missing")
+        assertTrue(apply.contains("\n    :create\n"), "the inner drawable is not wrapped")
         assertTrue(apply.contains("addLayer(Landroid/graphics/drawable/Drawable;)V"), "the no-clip fallback adds no layer")
         val add = apply.substringAfter("\n    :add\n")
         assertTrue(add.contains("if-ltz v5, :add_new"), "the fallback re-adds on every call")
