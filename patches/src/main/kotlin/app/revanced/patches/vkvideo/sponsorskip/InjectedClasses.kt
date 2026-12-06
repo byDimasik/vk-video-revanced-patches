@@ -3181,6 +3181,16 @@ private fun playedSectionsSmali(): String = """
 
         iget-object v11, v15, $PLAYED_SECTIONS_CLASS;->paint:Landroid/graphics/Paint;
         iget-object v6, v15, $PLAYED_SECTIONS_CLASS;->target:Landroid/graphics/Canvas;
+        # A track wrapper still owes the background replay draw() does for it: a flat
+        # background reached through the track pass must not lose its own drawable.
+        iget-boolean v2, v15, $PLAYED_SECTIONS_CLASS;->track:Z
+        if-eqz v2, :nobg
+        iget-object v2, v15, $PLAYED_SECTIONS_CLASS;->source:Landroid/graphics/drawable/Drawable;
+        if-eqz v2, :nobg
+        if-eqz v6, :nobg
+        invoke-virtual {v2, v6}, Landroid/graphics/drawable/Drawable;->draw(Landroid/graphics/Canvas;)V
+
+        :nobg
         const/4 v2, 0x0
 
         :loop
@@ -3200,8 +3210,14 @@ private fun playedSectionsSmali(): String = """
         iput v3, v15, $PLAYED_SECTIONS_CLASS;->fractionEnd:F
         invoke-direct {v15}, $PLAYED_SECTIONS_CLASS;->colour()I
         move-result v4
-        # A flat wrapper is always the progress layer (never track), and drawRects paints
-        # every colour in that mode — including the native fallback.
+        # Same colour rule as drawRects: a progress wrapper paints every colour (native
+        # fallback included), a track wrapper only the native ones over its background.
+        iget v3, v15, $PLAYED_SECTIONS_CLASS;->track:Z
+        if-eqz v3, :paint
+        sget v3, $PLAYED_SECTIONS_CLASS;->NATIVE:I
+        if-ne v4, v3, :next
+
+        :paint
         iget v3, v15, $PLAYED_SECTIONS_CLASS;->effective:I
         invoke-virtual {v11, v4}, Landroid/graphics/Paint;->setColor(I)V
         invoke-virtual {v11, v3}, Landroid/graphics/Paint;->setAlpha(I)V
@@ -3642,7 +3658,41 @@ private fun seekbarSectionsSmali(): String = """
         goto :installed
 
         :add_new
-        invoke-virtual {v2, v9}, Landroid/graphics/drawable/LayerDrawable;->addLayer(Landroid/graphics/drawable/Drawable;)V
+        # LayerDrawable.addLayer(Drawable) is hidden framework API: NoSuchMethodError on some
+        # OEM frameworks (Samsung SM-G998W gate, 2026-12-06). Rebuild the container through the
+        # public LayerDrawable(Drawable[]) constructor, copy the layer ids, and re-install it on
+        # the bar — the ProgressBar holds the old object, so identity matters here.
+        invoke-virtual {v2}, Landroid/graphics/drawable/LayerDrawable;->getNumberOfLayers()I
+        move-result v4
+        add-int/lit8 v5, v4, 0x1
+        new-array v5, v5, [Landroid/graphics/drawable/Drawable;
+        const/4 v6, 0x0
+        :rebuild_loop
+        if-ge v6, v4, :rebuild_end
+        invoke-virtual {v2, v6}, Landroid/graphics/drawable/LayerDrawable;->getDrawable(I)Landroid/graphics/drawable/Drawable;
+        move-result-object v7
+        aput-object v7, v5, v6
+        add-int/lit8 v6, v6, 0x1
+        goto :rebuild_loop
+        :rebuild_end
+        aput-object v9, v5, v6
+        new-instance v7, Landroid/graphics/drawable/LayerDrawable;
+        invoke-direct {v7, v5}, Landroid/graphics/drawable/LayerDrawable;-><init>([Landroid/graphics/drawable/Drawable;)V
+        const/4 v6, 0x0
+        :reid_loop
+        if-ge v6, v4, :reid_end
+        invoke-virtual {v2, v6}, Landroid/graphics/drawable/LayerDrawable;->getId(I)I
+        move-result v8
+        invoke-virtual {v7, v6, v8}, Landroid/graphics/drawable/LayerDrawable;->setId(II)V
+        add-int/lit8 v6, v6, 0x1
+        goto :reid_loop
+        :reid_end
+        move-object v2, v7
+        const/4 v0, 0x4
+        invoke-static {p0, v0}, $SKIP_ENGINE_CLASS;->findBar(Landroid/view/View;I)Landroid/widget/ProgressBar;
+        move-result-object v0
+        if-eqz v0, :installed
+        invoke-virtual {v0, v7}, Landroid/widget/ProgressBar;->setProgressDrawable(Landroid/graphics/drawable/Drawable;)V
         goto :installed
 
         :reuse

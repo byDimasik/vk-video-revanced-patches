@@ -344,6 +344,18 @@ class E2eStructuralInvariantsTest {
         assertTrue(pixelBeforeDraw(flat), "the normalised fractions are not scaled to pixels before drawRect")
         assertTrue(flat.contains("drawRect(FFFFLandroid/graphics/Paint;)V"), "the bands are not drawn")
         assertTrue(flat.contains("invoke-virtual {v1, v0}, Landroid/graphics/drawable/Drawable;->draw(Landroid/graphics/Canvas;)V"), "the source replay is gone")
+        // A flat background can arrive through the track pass; it must keep its own draw and
+        // stay on the NATIVE-only colour rule (drawRects' track branch).
+        assertTrue(
+            Regex("""->track:Z\s+if-eqz v2, :nobg\s+iget-object v2, v15, \Q${smali(PLAYED_SECTIONS_CLASS)}\E->source:Landroid/graphics/drawable/Drawable;""")
+                .containsMatchIn(flat),
+            "a flat track wrapper no longer replays its background",
+        )
+        assertTrue(
+            Regex("""->track:Z\s+if-eqz v3, :paint\s+sget v3, \Q${smali(PLAYED_SECTIONS_CLASS)}\E->NATIVE:I\s+if-ne v4, v3, :next""")
+                .containsMatchIn(flat),
+            "a flat track wrapper no longer skips non-native bands",
+        )
     }
 
     @Test

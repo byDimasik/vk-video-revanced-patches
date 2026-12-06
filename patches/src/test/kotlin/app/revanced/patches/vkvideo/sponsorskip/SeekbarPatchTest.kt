@@ -49,7 +49,9 @@ class SeekbarPatchTest {
         assertTrue(apply.contains("getDrawable()Landroid/graphics/drawable/Drawable;"), "the inner drawable is not read")
         assertTrue(apply.contains("if-nez v5, :reuse"), "the re-entry guard is missing")
         assertTrue(apply.contains("\n    :create\n"), "the inner drawable is not wrapped")
-        assertTrue(apply.contains("addLayer(Landroid/graphics/drawable/Drawable;)V"), "the no-clip fallback adds no layer")
+        assertTrue(apply.contains("LayerDrawable;-><init>([Landroid/graphics/drawable/Drawable;)V"), "the no-clip fallback adds no layer")
+        assertFalse(apply.contains("addLayer(Landroid/graphics/drawable/Drawable;)V"), "addLayer is hidden framework API (Samsung NoSuchMethodError)")
+        assertTrue(apply.contains("setProgressDrawable(Landroid/graphics/drawable/Drawable;)V"), "the rebuilt container is not re-installed on the bar")
         val add = apply.substringAfter("\n    :add\n")
         assertTrue(add.contains("if-ltz v5, :add_new"), "the fallback re-adds on every call")
         assertTrue(add.contains("instance-of v7, v6, $PLAYED_SECTIONS_CLASS"), "the last layer is not checked for an existing wrapper")
@@ -119,9 +121,12 @@ class SeekbarPatchTest {
         assertTrue(colourAt > 0 && flat.indexOf("->fraction:F") < colourAt && flat.indexOf("->fractionEnd:F") < colourAt,
             "the fractions are not written before the colour pick")
         assertTrue(flat.contains("->effective:I"), "the flat path does not fill the alpha multiplier")
-        // A flat wrapper is never the track instance (the track pass is skipped for it), so the
-        // flat draw must not branch on the track flag at all.
-        assertFalse(flat.contains("->track:Z"), "the flat path branches on a track flag it can never see")
+        // An existing flat layer still goes through the track pass (it is a LayerDrawable by
+        // then), so a flat track wrapper must replay its background and paint only NATIVE
+        // bands — exactly drawRects' rule — instead of dropping the background.
+        val track = flat.substringAfter("->track:Z")
+        assertTrue(track.contains("Drawable;->draw(Landroid/graphics/Canvas;)V"), "a flat track source is not replayed")
+        assertTrue(flat.contains("->NATIVE:I"), "the flat track path paints non-native bands too")
     }
 
     @Test
@@ -539,7 +544,7 @@ class SeekbarPatchTest {
         val reuse = body.indexOf("\n    :reuse")
         assertTrue(reuse > 0, "the reuse path is missing")
         assertTrue(body.substring(0, reuse).contains("if-nez v5, :reuse"), "a wrapped drawable does not reuse")
-        assertTrue(body.contains("addLayer"), "the add path is gone")
+        assertTrue(body.contains("LayerDrawable;-><init>([Landroid/graphics/drawable/Drawable;)V"), "the add path is gone")
         // A second apply on the same bar walks the same drawable and lands in :reuse, so the
         // layer count does not grow (the `:add` branch itself checks the last layer first).
         val add = body.substringAfter("\n    :add\n")
