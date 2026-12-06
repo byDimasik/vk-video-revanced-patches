@@ -287,6 +287,55 @@ class E2eStructuralInvariantsTest {
         assertTrue(colour.contains("aget-object v0, v0, v6"), "the winning segment is never resolved")
     }
 
+    // ---- #118 flat bar drawable (Android 17) ---------------------------------
+
+    @Test
+    fun `a flat bar drawable is wrapped into a layer list, never dropped`() {
+        val apply = method(SEEK_SECTIONS_CLASS, ".method public static apply", "apply()")
+        // Non-layer must go to :flat (the wrapper) while a layer still short-circuits to
+        // :family: swapping these two was the silent bail on the owner's device.
+        assertTrue(
+            Regex(
+                """instance-of v0, p1, Landroid/graphics/drawable/LayerDrawable;\s+if-nez v0, :flat\s+goto :family""",
+            ).containsMatchIn(apply),
+            "a non-layer drawable no longer reaches the flat wrapper",
+        )
+        val flat = apply.substringAfter("\n    :flat\n")
+        val bar = flat.indexOf("findBar(Landroid/view/View;I)Landroid/widget/ProgressBar;")
+        val install = flat.indexOf("ProgressBar;->setProgressDrawable")
+        assertTrue(bar in 1 until install, "the flat list is not installed on the resolved bar")
+        assertTrue(flat.contains("Landroid/graphics/drawable/LayerDrawable;-><init>([Landroid/graphics/drawable/Drawable;)V"), "no wrapper list is built")
+        assertTrue(flat.contains("LayerDrawable;->setId(II)V"), "the synthetic layer gets no id")
+        assertTrue(flat.contains("move-object p1, v2"), "the wrapper does not replace the inspected drawable")
+        // One synthetic layer has no separate background: the track pass would double-paint.
+        assertTrue(apply.contains("if-eqz v10, :no_track"), "the flat install still runs the track pass")
+    }
+
+    @Test
+    fun `a flat source draws the bands from the engine segments`() {
+        val draw = method(PLAYED_SECTIONS_CLASS, ".method public draw", "draw()")
+        assertTrue(
+            Regex("""->flat:Z\s+if-eqz v0, :shaped\s+invoke-direct \{p0\}, \Q${smali(PLAYED_SECTIONS_CLASS)}\E->drawFlat\(\)V""")
+                .containsMatchIn(draw),
+            "draw no longer routes a flat source to drawFlat before the reflective path",
+        )
+        val flat = method(PLAYED_SECTIONS_CLASS, ".method private drawFlat", "drawFlat()")
+        // Every guard falls through to the source replay, so a flat bar with no segments
+        // still paints its own drawable instead of nothing.
+        assertTrue(flat.contains("if-eqz v0, :source"), "a missing segment array is not handled")
+        assertTrue(flat.contains("if-eqz v1, :source"), "an empty segment array is not handled")
+        assertTrue(flat.contains("if-lez v3, :source"), "a non-positive duration is not handled")
+        assertTrue(flat.contains("->segments:"), "the bands are not taken from the segments")
+        assertTrue(flat.contains("->fraction:F") && flat.contains("->fractionEnd:F"), "the fractions are not written")
+        assertTrue(
+            flat.indexOf("->colour()I") > flat.indexOf("->fractionEnd:F"),
+            "the colour is picked before the end fraction exists",
+        )
+        assertTrue(flat.contains("->NATIVE:I"), "native-coloured bands are painted")
+        assertTrue(flat.contains("drawRect(FFFFLandroid/graphics/Paint;)V"), "the bands are not drawn")
+        assertTrue(flat.contains("invoke-virtual {v1, v0}, Landroid/graphics/drawable/Drawable;->draw(Landroid/graphics/Canvas;)V"), "the source replay is gone")
+    }
+
     @Test
     fun `a resume re-binds the remembered bar through rebind`() {
         val resume = method(SEEK_SECTIONS_CLASS, ".method public static resume", "resume()")

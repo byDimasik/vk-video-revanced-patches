@@ -31,10 +31,10 @@ class SeekbarPatchTest {
             "apply no longer accepts a plain LayerDrawable",
         )
         val gate = apply.substringBefore("\n    :family\n")
-        assertTrue(gate.contains("if-nez v0, :family"), "the layer gate does not bail on a non-layer drawable")
+        assertTrue(gate.contains("if-nez v0, :flat"), "the layer gate does not route a flat drawable to the wrapper")
         assertTrue(
             gate.contains("Ljava/lang/Class;->getName()Ljava/lang/String;"),
-            "the gate miss is not logged with the drawable class",
+            "the flat path is not logged with the drawable class",
         )
         // Whole body, not just the region before `:family`: a restored gate after it must fail too.
         listOf("Lyr7/c;", "Lis7/c;", "Lyr7/b;", "is7/b;").forEach {
@@ -72,11 +72,53 @@ class SeekbarPatchTest {
         val guard = apply.indexOf("instance-of v0, p1, Landroid/graphics/drawable/LayerDrawable;")
         val walk = apply.indexOf("getNumberOfLayers()I")
         assertTrue(guard > 0, "the layer guard is missing")
-        assertTrue(apply.contains("if-nez v0, :family"), "a layer drawable does not reach the installer")
+        assertTrue(apply.contains("if-nez v0, :flat"), "a layer drawable does not reach the installer")
         assertTrue(walk > guard, "the walk must follow the guard")
         val gate = apply.substringBefore("\n    :family\n")
-        assertTrue(gate.contains("return-void"), "a foreign drawable is not rejected")
+        // A flat drawable is wrapped instead of being dropped, so the installer is reached
+        // through :flat now and only the created list itself returns early (#118).
+        assertTrue(gate.contains("setProgressDrawable(Landroid/graphics/drawable/Drawable;)V"), "a flat drawable is not installed")
+        assertTrue(gate.contains("Landroid/graphics/drawable/LayerDrawable;-><init>([Landroid/graphics/drawable/Drawable;)V"), "no wrapper list is built")
+        assertTrue(gate.contains("const v0, 0x102000d"), "the synthetic layer carries no progress id")
+        assertFalse(gate.contains("return-void"), "the flat path still bails instead of installing")
         assertFalse(apply.contains("$SKIP_ENGINE_CLASS->active()"), "apply still bails on a missing state")
+    }
+
+    @Test
+    fun `a flat drawable is wrapped into our own layer list instead of bailing`() {
+        // Android 17: the page bar's progress drawable is a plain ColorDrawable
+        // (@android:color/transparent). The app never swaps a layer in, so apply has to build
+        // the container itself or the bands never install (#118).
+        val apply = sources[SEEK_SECTIONS_CLASS]!!.substringAfter(".method public static apply")
+        val flat = apply.substringAfter("\n    :flat\n")
+        assertTrue(flat.contains("new-instance v2, Landroid/graphics/drawable/LayerDrawable;"), "no wrapper is allocated")
+        assertTrue(flat.contains("aput-object p1, v0, v3"), "the flat drawable is not put into the wrapper")
+        assertTrue(flat.contains("Landroid/graphics/drawable/LayerDrawable;->setId(II)V"), "the wrapper layer gets no id")
+        assertTrue(flat.contains("findBar(Landroid/view/View;I)Landroid/widget/ProgressBar;"), "the bar is not resolved")
+        assertTrue(flat.contains("move-object p1, v2"), "the wrapper does not replace the drawable under inspection")
+        // The track pass targets a separate background layer that a one-layer list lacks.
+        assertTrue(apply.contains("if-eqz v10, :no_track"), "the flat install still runs the track pass")
+    }
+
+    @Test
+    fun `a flat source draws the bands from the engine segments`() {
+        val drawable = sources[PLAYED_SECTIONS_CLASS]!!
+        val ctor = drawable.substringAfter(".method public constructor <init>")
+        assertTrue(ctor.contains(".catch Ljava/lang/NoSuchFieldException; {:try_start .. :try_end} :flat"), "a missing interval field is not treated as flat")
+        assertTrue(drawable.contains(".field private flat:Z"), "the flat flag is missing")
+        val draw = drawable.substringAfter(".method public draw(Landroid/graphics/Canvas;)V")
+        assertTrue(draw.contains("if-eqz v0, :shaped"), "draw does not branch off the flat path")
+        val flat = drawable.substringAfter(".method private drawFlat")
+        val segs = flat.substringAfter("->segments:")
+        assertTrue(segs.contains("Landroid/graphics/Canvas;->drawRect(FFFFLandroid/graphics/Paint;)V"), "the flat bands are not rects")
+        assertTrue(flat.contains("->startMs:J"), "the band start is not taken from the segment")
+        assertTrue(flat.contains("->endMs:J"), "the band end is not taken from the segment")
+        assertTrue(flat.contains("duration:J"), "no duration read: len=${flat.length} at=${flat.indexOf("duration:J")}")
+        // Colour still goes through the shared selector, which needs the fractions set first.
+        val colourAt = flat.indexOf("->colour()I")
+        assertTrue(colourAt > 0 && flat.indexOf("->fraction:F") < colourAt && flat.indexOf("->fractionEnd:F") < colourAt,
+            "the fractions are not written before the colour pick")
+        assertTrue(flat.contains("->effective:I"), "the flat path does not fill the alpha multiplier")
     }
 
     @Test
