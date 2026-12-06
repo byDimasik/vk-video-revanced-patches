@@ -471,7 +471,8 @@ class RealApkSponsorSkipTest {
         // parameter window, so the pre-patch body is the only stable read.
         // Resolve, from the holder hook body, which field it fills from its View-typed
         // parameter (2.0: `J` gets the VideoTextureView, `K` gets the holder).
-        val holder = sponsorSkipHolderFingerprint.getMethod(context)
+        val holder = sponsorSkipHolderFingerprint.matchOrNull(context)?.method
+            ?: error("the holder hook did not match this APK")
         val parameters = holder.parameterTypes.map { it.toString() }
         val paramWidth = 1 + parameters.sumOf { if (it == "J" || it == "D") 2 else 1 }
         val firstParam = holder.implementation!!.registerCount - paramWidth + 1
