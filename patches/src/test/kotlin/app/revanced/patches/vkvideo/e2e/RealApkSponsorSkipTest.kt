@@ -527,13 +527,18 @@ class RealApkSponsorSkipTest {
             if (instruction.opcode != Opcode.CHECK_CAST) return@forEachIndexed
             if ((instruction as ReferenceInstruction).reference.toString() != "Landroid/view/View;") return@forEachIndexed
             val register = (instruction as OneRegisterInstruction).registerA
-            val guarded = (maxOf(0, index - 4) until index).any { back ->
-                val candidate = instructions[back]
-                candidate.opcode == Opcode.INSTANCE_OF &&
-                    (candidate as ReferenceInstruction).reference.toString() == "Landroid/view/View;" &&
-                    (candidate as TwoRegisterInstruction).registerB == register
-            }
-            assertTrue(guarded, "$name casts r$register to View without an instance-of guard")
+            // Shape: instance-of rX, r<register>, View; if-eqz rX, :past; check-cast r<register>.
+            // The failed type test must branch forward, past the cast.
+            val branch = instructions.getOrNull(index - 1)
+            val test = instructions.getOrNull(index - 2)
+            val guarded = branch != null && test != null &&
+                branch.opcode in setOf(Opcode.IF_EQZ, Opcode.IF_NEZ) &&
+                test.opcode == Opcode.INSTANCE_OF &&
+                (test as ReferenceInstruction).reference.toString() == "Landroid/view/View;" &&
+                (test as TwoRegisterInstruction).registerB == register &&
+                (test as TwoRegisterInstruction).registerA == (branch as OneRegisterInstruction).registerA &&
+                (branch as com.android.tools.smali.dexlib2.iface.instruction.OffsetInstruction).codeOffset > 0
+            assertTrue(guarded, "$name casts r$register to View without a bypassing instance-of guard")
         }
     }
 
