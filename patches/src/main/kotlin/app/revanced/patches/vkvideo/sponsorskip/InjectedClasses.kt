@@ -150,7 +150,7 @@ internal val requiredMethods = mapOf(
     SKIP_CLICK_CLASS to listOf("<init>:2", "onClick:1"),
     SKIP_LAYOUT_CLASS to listOf("<init>:1", "onLayoutChange:9", "watch:4"),
     PLAYED_SECTIONS_CLASS to listOf("<init>:4", "draw:1", "num:2", "setAlpha:1", "setColorFilter:1", "getOpacity:0", "onBoundsChange:1"),
-    SEEK_SECTIONS_CLASS to listOf("apply:2", "invalidate:0", "relayout:9", "resume:1", "rebind:1"),
+    SEEK_SECTIONS_CLASS to listOf("apply:2", "invalidate:0", "relayout:9", "resume:1", "rebind:1", "siblingBar:1"),
     SEEK_RELAYOUT_CLASS to listOf("<init>:0", "onLayoutChange:9"),
 )
 
@@ -2651,6 +2651,10 @@ private fun playedSectionsSmali(): String = """
     .field private factor:Ljava/lang/reflect/Field;
     .field private start:Ljava/lang/reflect/Field;
     .field private end:Ljava/lang/reflect/Field;
+    # The source carries no interval model at all (Android 17 hands the page bar a plain
+    # framework ColorDrawable, see SeekbarSections.apply): the bands are then drawn straight
+    # from the engine segments instead of an app list (#118).
+    .field private flat:Z
     # Diagnostics for the colour mapping; flip to 0x1 for a gate build, 0x0 to ship quiet.
 .field private static DEBUG:Z = false
 
@@ -2675,6 +2679,8 @@ private fun playedSectionsSmali(): String = """
         invoke-static {v0}, $SKIP_ENGINE_CLASS;->log(Ljava/lang/String;)V
         instance-of v0, p1, Lis7/b;
         iput-boolean v0, p0, $PLAYED_SECTIONS_CLASS;->round:Z
+        # A null source (the app has not set a drawable yet) has no fields to reflect.
+        if-eqz p1, :flat
         invoke-virtual {p1}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
         move-result-object v2
         :try_start
@@ -2731,11 +2737,17 @@ private fun playedSectionsSmali(): String = """
         :try_end
         return-void
 
+        :flat
+        const/4 v0, 0x1
+        iput-boolean v0, p0, $PLAYED_SECTIONS_CLASS;->flat:Z
+        return-void
+
         :broken
         const/4 v0, 0x1
         iput-boolean v0, p0, $PLAYED_SECTIONS_CLASS;->broken:Z
         return-void
 
+        .catch Ljava/lang/NoSuchFieldException; {:try_start .. :try_end} :flat
         .catch Ljava/lang/Exception; {:try_start .. :try_end} :broken
     .end method
 
@@ -2874,18 +2886,21 @@ private fun playedSectionsSmali(): String = """
         # the bands never come back for a bar the app re-made after a STOP (#89).
         invoke-static {}, $SKIP_ENGINE_CLASS;->active()$SKIP_STATE_CLASS;
         move-result-object v2
+        # No state at all is the STOP recovery path and keeps the cache; a state that exists
+        # but carries nothing to draw belongs to a video switch, so the previous video's
+        # bands must be cleared instead of repainting over the new video's intervals.
         if-eqz v2, :cached
         iget-object v5, v2, $SKIP_STATE_CLASS;->controller:Lp73/a;
-        if-eqz v5, :cached
+        if-eqz v5, :stale
         invoke-interface {v5}, Lp73/a;->getDuration()J
         move-result-wide v6
         const-wide/16 v8, 0x0
         cmp-long v10, v6, v8
-        if-lez v10, :cached
+        if-lez v10, :stale
         iget-object v5, v2, $SKIP_STATE_CLASS;->segments:$SEGMENT_ARRAY
-        if-eqz v5, :cached
+        if-eqz v5, :stale
         array-length v10, v5
-        if-eqz v10, :cached
+        if-eqz v10, :stale
         iput-object v5, p0, $PLAYED_SECTIONS_CLASS;->segments:$SEGMENT_ARRAY
         iput-wide v6, p0, $PLAYED_SECTIONS_CLASS;->duration:J
         goto :cached
@@ -2901,6 +2916,29 @@ private fun playedSectionsSmali(): String = """
         iput-wide v10, p0, $PLAYED_SECTIONS_CLASS;->duration:J
 
         :cached
+        # A flat source has no interval fields to reflect: drawFlat reads the segments
+        # directly (the engine state was just refreshed above).
+        iget-boolean v0, p0, $PLAYED_SECTIONS_CLASS;->flat:Z
+        if-eqz v0, :shaped
+        # Containment (#116): a bug in the flat path must degrade to an uncoloured bar,
+        # never crash the app's draw callback. Throwable covers a VerifyError too.
+        :try_flat
+        invoke-direct {p0}, $PLAYED_SECTIONS_CLASS;->drawFlat()V
+        :try_flat_end
+        return-void
+
+        :flat_fail
+        move-exception v0
+        const-string v1, "flat-fail"
+        invoke-static {v1}, $SKIP_ENGINE_CLASS;->log(Ljava/lang/String;)V
+        invoke-virtual {v0}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
+        move-result-object v0
+        invoke-virtual {v0}, Ljava/lang/Class;->getName()Ljava/lang/String;
+        move-result-object v0
+        invoke-static {v0}, $SKIP_ENGINE_CLASS;->log(Ljava/lang/String;)V
+        return-void
+
+        :shaped
         # Remembered sections are the fallback: an app STOP clears the engine state but the
         # layer keeps the last known sections and must still paint them on return (#89).
         iget-object v4, p0, $PLAYED_SECTIONS_CLASS;->segments:$SEGMENT_ARRAY
@@ -2945,6 +2983,8 @@ private fun playedSectionsSmali(): String = """
 
         :return
         return-void
+
+        .catch Ljava/lang/Throwable; {:try_flat .. :try_flat_end} :flat_fail
     .end method
 
     .method private drawRounds()V
@@ -3109,6 +3149,187 @@ private fun playedSectionsSmali(): String = """
         return-void
 
         .catch Ljava/lang/Exception; {:try_read .. :try_end_read} :read_fail
+    .end method
+
+    # Flat source: no interval list exists to reflect, so the bands are the engine segments
+    # themselves, mapped to the bar rect exactly like drawRects maps the app list. Colour and
+    # geometry come from the shared colour()/effective path so a flat bar looks like a shaped
+    # one (#118 Android 17 ColorDrawable). Register layout is fixed for the /range drawRect:
+    # v6 canvas, v7 left, v8 top, v9 right, v10 bottom, v11 paint.
+    .method private drawFlat()V
+        .registers 16
+
+        iget-object v0, v15, $PLAYED_SECTIONS_CLASS;->segments:$SEGMENT_ARRAY
+        if-eqz v0, :source
+        array-length v1, v0
+        if-eqz v1, :source
+        iget-wide v13, v15, $PLAYED_SECTIONS_CLASS;->duration:J
+        const-wide/16 v3, 0x0
+        cmp-long v3, v13, v3
+        if-lez v3, :source
+        iget v3, v15, $PLAYED_SECTIONS_CLASS;->width:I
+        if-lez v3, :source
+        int-to-float v12, v3
+
+        # Band thickness is the track's own line: the progress layer keeps that height in `g`
+        # and paints half of it either side of the bounds centre, so half of g overlays it
+        # exactly. Half the bounds height is the fallback for a source without the field; a
+        # line may be drawn thicker than its 2 dp bounds, hence the 3x ceiling.
+        iget-object v7, v15, $PLAYED_SECTIONS_CLASS;->source:Landroid/graphics/drawable/Drawable;
+        if-eqz v7, :direct
+        invoke-virtual {v7}, Landroid/graphics/drawable/Drawable;->getBounds()Landroid/graphics/Rect;
+        move-result-object v3
+        invoke-virtual {v3}, Landroid/graphics/Rect;->height()I
+        move-result v3
+        int-to-float v3, v3
+        const/high16 v4, 0x40000000
+        div-float v3, v3, v4
+        iput v3, v15, $PLAYED_SECTIONS_CLASS;->thick:F
+
+        :try_g
+        invoke-virtual {v7}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
+        move-result-object v9
+        const-string v6, "g"
+        invoke-virtual {v9, v6}, Ljava/lang/Class;->getDeclaredField(Ljava/lang/String;)Ljava/lang/reflect/Field;
+        move-result-object v9
+        const/4 v6, 0x1
+        invoke-virtual {v9, v6}, Ljava/lang/reflect/Field;->setAccessible(Z)V
+        invoke-virtual {v9, v7}, Ljava/lang/reflect/Field;->getFloat(Ljava/lang/Object;)F
+        move-result v9
+        const/4 v6, 0x0
+        cmpl-float v6, v9, v6
+        # cmpl yields the sign of (v9 - v6): branch on v6 <= 0 leaves the fallback for a
+        # missing or nonpositive `g`.
+        if-lez v6, :nothick
+        iget v6, v15, $PLAYED_SECTIONS_CLASS;->thick:F
+        const v7, 0x40400000
+        mul-float v6, v6, v7
+        cmpl-float v6, v9, v6
+        # ... and on v6 > 0 the value is ABOVE the 3x ceiling, so the fallback stays too.
+        if-gtz v6, :nothick
+        iput v9, v15, $PLAYED_SECTIONS_CLASS;->thick:F
+        :try_g_end
+        goto :nothick
+
+        :g_fail
+        goto :nothick
+
+        # Without a source there is no line to copy: the bands are as tall as the bar, so a
+        # bar the app has not given a drawable yet still paints something on the first pass.
+        :direct
+        invoke-virtual {v15}, Landroid/graphics/drawable/Drawable;->getBounds()Landroid/graphics/Rect;
+        move-result-object v3
+        invoke-virtual {v3}, Landroid/graphics/Rect;->height()I
+        move-result v3
+        int-to-float v3, v3
+        iput v3, v15, $PLAYED_SECTIONS_CLASS;->thick:F
+
+        :nothick
+        iget v3, v15, $PLAYED_SECTIONS_CLASS;->center:F
+        iget v4, v15, $PLAYED_SECTIONS_CLASS;->thick:F
+        const/high16 v5, 0x40000000
+        div-float v4, v4, v5
+        sub-float v8, v3, v4
+        add-float v10, v3, v4
+
+        # draw() only fills effective on the shaped path.
+        iget v3, v15, $PLAYED_SECTIONS_CLASS;->alpha:I
+        iget v4, v15, $PLAYED_SECTIONS_CLASS;->strength:I
+        mul-int/2addr v3, v4
+        mul-int/lit16 v3, v3, 0xb2
+        div-int/lit16 v3, v3, 0xff
+        div-int/lit16 v3, v3, 0xff
+        iput v3, v15, $PLAYED_SECTIONS_CLASS;->effective:I
+
+        iget-object v11, v15, $PLAYED_SECTIONS_CLASS;->paint:Landroid/graphics/Paint;
+        iget-object v6, v15, $PLAYED_SECTIONS_CLASS;->target:Landroid/graphics/Canvas;
+        # A track wrapper still owes the background replay draw() does for it: a flat
+        # background reached through the track pass must not lose its own drawable.
+        iget-boolean v2, v15, $PLAYED_SECTIONS_CLASS;->track:Z
+        if-eqz v2, :nobg
+        iget-object v2, v15, $PLAYED_SECTIONS_CLASS;->source:Landroid/graphics/drawable/Drawable;
+        if-eqz v2, :nobg
+        if-eqz v6, :nobg
+        invoke-virtual {v2, v6}, Landroid/graphics/drawable/Drawable;->draw(Landroid/graphics/Canvas;)V
+
+        :nobg
+        const/4 v2, 0x0
+
+        :loop
+        if-ge v2, v1, :done
+        aget-object v5, v0, v2
+        # colour() compares the fractions against segment/duration ratios, so they are
+        # stored normalised; the pixel edges are derived from them for the draw only.
+        iget-wide v3, v5, $SEGMENT_CLASS;->startMs:J
+        long-to-float v3, v3
+        long-to-float v4, v13
+        div-float/2addr v3, v4
+        iput v3, v15, $PLAYED_SECTIONS_CLASS;->fraction:F
+        iget-wide v3, v5, $SEGMENT_CLASS;->endMs:J
+        long-to-float v3, v3
+        long-to-float v4, v13
+        div-float/2addr v3, v4
+        iput v3, v15, $PLAYED_SECTIONS_CLASS;->fractionEnd:F
+        sget-boolean v3, $PLAYED_SECTIONS_CLASS;->DEBUG:Z
+        if-eqz v3, :nolog_fe
+        iget v3, v15, $PLAYED_SECTIONS_CLASS;->fractionEnd:F
+        const v4, 0x447a0000
+        mul-float v3, v3, v4
+        float-to-int v3, v3
+        const-string v4, "DBG-fe"
+        invoke-static {v4, v3}, $SKIP_ENGINE_CLASS;->logInt(Ljava/lang/String;I)V
+        :nolog_fe
+        invoke-direct {v15}, $PLAYED_SECTIONS_CLASS;->colour()I
+        move-result v4
+        # Same colour rule as drawRects, whose branch is identical: a progress wrapper
+        # paints every colour (native fallback included) and a track wrapper only the
+        # category ones over its replayed background.
+        iget-boolean v3, v15, $PLAYED_SECTIONS_CLASS;->track:Z
+        if-eqz v3, :paint
+        sget v3, $PLAYED_SECTIONS_CLASS;->NATIVE:I
+        # v4 != NATIVE: a category colour is exactly what a track wrapper still paints.
+        if-ne v4, v3, :paint
+        goto :next
+
+        :paint
+        iget v3, v15, $PLAYED_SECTIONS_CLASS;->effective:I
+        invoke-virtual {v11, v4}, Landroid/graphics/Paint;->setColor(I)V
+        invoke-virtual {v11, v3}, Landroid/graphics/Paint;->setAlpha(I)V
+        iget v7, v15, $PLAYED_SECTIONS_CLASS;->fraction:F
+        mul-float/2addr v7, v12
+        iget v9, v15, $PLAYED_SECTIONS_CLASS;->fractionEnd:F
+        mul-float/2addr v9, v12
+        # The fractions are bar-local: an inset source still starts its line at bounds.left.
+        iget-object v3, v15, $PLAYED_SECTIONS_CLASS;->source:Landroid/graphics/drawable/Drawable;
+        if-eqz v3, :noleft
+        invoke-virtual {v3}, Landroid/graphics/drawable/Drawable;->getBounds()Landroid/graphics/Rect;
+        move-result-object v5
+        iget v5, v5, Landroid/graphics/Rect;->left:I
+        int-to-float v5, v5
+        add-float v7, v7, v5
+        add-float v9, v9, v5
+
+        :noleft
+        invoke-virtual/range {v6 .. v11}, Landroid/graphics/Canvas;->drawRect(FFFFLandroid/graphics/Paint;)V
+
+        :next
+        add-int/lit8 v2, v2, 0x1
+        goto :loop
+
+        :done
+        return-void
+
+        :source
+        iget-object v0, v15, $PLAYED_SECTIONS_CLASS;->target:Landroid/graphics/Canvas;
+        if-eqz v0, :return
+        iget-object v1, v15, $PLAYED_SECTIONS_CLASS;->source:Landroid/graphics/drawable/Drawable;
+        if-eqz v1, :return
+        invoke-virtual {v1, v0}, Landroid/graphics/drawable/Drawable;->draw(Landroid/graphics/Canvas;)V
+
+        :return
+        return-void
+
+        .catch Ljava/lang/Throwable; {:try_g .. :try_g_end} :g_fail
     .end method
 
     .method private colour()I
@@ -3375,31 +3596,187 @@ private fun seekbarSectionsSmali(): String = """
         return-void
     .end method
 
-    .method public static apply(Landroid/view/View;Landroid/graphics/drawable/Drawable;)V
-        .registers 12
+    # A bar the app has not filled yet carries no progress drawable, but the line the user
+    # sees lives on the track bar sharing its parent. Resolve that one instead of giving up
+    # on the install. Non-static callers pass the bar (or the seek container); the first
+    # sibling ProgressBar that carries a drawable of its own wins (#118 review).
+    .method public static siblingBar(Landroid/view/View;)Landroid/widget/ProgressBar;
+        .registers 7
 
-        invoke-static {p0}, $SKIP_ENGINE_CLASS;->rememberBar(Landroid/view/View;)V
+        if-eqz p0, :null
+        instance-of v0, p0, Landroid/widget/ProgressBar;
+        # v0 != 0: p0 already is the bar, only its parent has to be walked.
+        if-nez v0, :have
+        const/4 v0, 0x4
+        invoke-static {p0, v0}, $SKIP_ENGINE_CLASS;->findBar(Landroid/view/View;I)Landroid/widget/ProgressBar;
+        move-result-object p0
+        if-eqz p0, :null
+
+        :have
+        invoke-virtual {p0}, Landroid/view/View;->getParent()Landroid/view/ViewParent;
+        move-result-object v1
+        instance-of v0, v1, Landroid/view/ViewGroup;
+        if-eqz v0, :null
+        check-cast v1, Landroid/view/ViewGroup;
+        const/4 v2, 0x0
+
+        :loop
+        invoke-virtual {v1}, Landroid/view/ViewGroup;->getChildCount()I
+        move-result v3
+        if-ge v2, v3, :null
+        invoke-virtual {v1, v2}, Landroid/view/ViewGroup;->getChildAt(I)Landroid/view/View;
+        move-result-object v4
+        if-eqz v4, :next
+        # The bar itself is never its own sibling: skip only the bar, not the others.
+        if-eq v4, p0, :next
+        instance-of v0, v4, Landroid/widget/ProgressBar;
+        if-eqz v0, :next
+        check-cast v4, Landroid/widget/ProgressBar;
+        invoke-virtual {v4}, Landroid/widget/ProgressBar;->getProgressDrawable()Landroid/graphics/drawable/Drawable;
+        move-result-object v5
+        # A sibling without a drawable is as blind as the bar we came from: keep looking.
+        if-eqz v5, :next
+        return-object v4
+
+        :next
+        add-int/lit8 v2, v2, 0x1
+        goto :loop
+
+        :null
+        const/4 v0, 0x0
+        return-object v0
+    .end method
+
+    .method public static apply(Landroid/view/View;Landroid/graphics/drawable/Drawable;)V
+        .registers 14
+
         .param p0, "view"
         .param p1, "drawable"
+
+        # Containment (#116): the wrap/install work runs inside the app's layout callback, so
+        # any extension fault must be logged and swallowed instead of unwinding into the app.
+        # Throwable, because the failure mode seen on device is a VerifyError (an Error).
+        :try_apply
+        invoke-static {p0}, $SKIP_ENGINE_CLASS;->rememberBar(Landroid/view/View;)V
+        # v10: flat install in progress (see the :flat block).
+        const/4 v10, 0x0
 
         # Layer work after a resume starts with no engine state (onRelease dropped it); the
         # remembered video is enough to rebuild the sections the layer draws from (#89).
         invoke-static {}, $SKIP_ENGINE_CLASS;->revive()V
 
-        if-eqz p1, :return
+        if-nez p1, :have
+        goto :flat
+
+        :have
         invoke-static {p0}, $SEEK_SECTIONS_CLASS;->watch(Landroid/view/View;)V
-        instance-of v0, p1, Lyr7/c;
+        # The layer walk below is class-agnostic, but it still needs a layer container. The
+        # app's obfuscated families (yr7/c, is7/c) are not built on every ART level, and on
+        # Android 17 the page bar's progress drawable is not even a container: `seek_bar_thumb`
+        # declares android:progressDrawable="@android:color/transparent" (one_video_seek_view_new
+        # layout), which resolves to a plain framework ColorDrawable, and the app never swaps a
+        # layer in — `seek/a.t()` builds is7/c only while its e flag is 0 (`if-nez v0, :cond_116`
+        # skips the whole build), while the only setProgressDrawable it performs is restoring
+        # that same flat `g` on an empty list; `seek/c.<init>` always constructs it with e=1.
+        # So a flat drawable is the terminal state: wrap it directly in our own band layer,
+        # install it on the bar, and skip the layer walk (#118).
+        instance-of v0, p1, Landroid/graphics/drawable/LayerDrawable;
         if-nez v0, :family
-        instance-of v0, p1, Lis7/c;
-        if-eqz v0, :return
+
+        :flat
+        # v10 marks the synthetic single-layer install: there is no separate background
+        # layer for the track pass to wrap, and wrapping the same source twice would paint
+        # every band twice.
+        const/4 v10, 0x1
+        # v11: the source came off the sibling track bar, whose drawable is the visible line.
+        # It is a real background, so the wrapper replays it (track=true) and the track stays
+        # visible outside the bands; the flat transparent bar has no background to replay.
+        const/4 v11, 0x0
+        const/4 v8, 0x4
+        invoke-static {p0, v8}, $SKIP_ENGINE_CLASS;->findBar(Landroid/view/View;I)Landroid/widget/ProgressBar;
+        move-result-object v8
+        # A null drawable is a bar the app has not filled yet: the visible line then lives on
+        # the sibling track bar, so wrap that one (and install there) instead of a null.
+        if-nez p1, :flat_src
+        invoke-static {p0}, $SEEK_SECTIONS_CLASS;->siblingBar(Landroid/view/View;)Landroid/widget/ProgressBar;
+        move-result-object v3
+        if-eqz v3, :flat_src
+        invoke-virtual {v3}, Landroid/widget/ProgressBar;->getProgressDrawable()Landroid/graphics/drawable/Drawable;
+        move-result-object p1
+        if-eqz p1, :flat_src
+        const/4 v11, 0x1
+        move-object v8, v3
+
+        # The reuse check runs only now, after the sibling reassignment: the sibling's
+        # drawable may itself already be our wrapper from an earlier bind, and wrapping a
+        # wrapper adds a layer per rebind (#118 review).
+        :flat_src
+        instance-of v0, p1, $PLAYED_SECTIONS_CLASS
+        if-eqz v0, :flat_new
+        # A wrapper we installed already comes back as the bar's own drawable: repaint it
+        # and re-point CURRENT at it, or a rebind of an older bar would leave invalidate()
+        # aimed at whichever bar happened to be current before (#118 review).
+        new-instance v0, Ljava/lang/ref/WeakReference;
+        invoke-direct {v0, p1}, Ljava/lang/ref/WeakReference;-><init>(Ljava/lang/Object;)V
+        sput-object v0, $SEEK_SECTIONS_CLASS;->CURRENT:Ljava/lang/ref/WeakReference;
+        invoke-virtual {p1}, Landroid/graphics/drawable/Drawable;->invalidateSelf()V
+        return-void
+
+        :flat_new
+        new-instance v9, $PLAYED_SECTIONS_CLASS;
+        const/16 v5, 0xff
+        const/16 v6, 0xff
+        move v4, v11
+        invoke-direct {v9, p1, v5, v6, v4}, $PLAYED_SECTIONS_CLASS;-><init>(Landroid/graphics/drawable/Drawable;IIZ)V
+        if-eqz v8, :flat_log
+        invoke-virtual {v8, v9}, Landroid/widget/ProgressBar;->setProgressDrawable(Landroid/graphics/drawable/Drawable;)V
+        new-instance v5, Ljava/lang/ref/WeakReference;
+        invoke-direct {v5, v9}, Ljava/lang/ref/WeakReference;-><init>(Ljava/lang/Object;)V
+        sput-object v5, $SEEK_SECTIONS_CLASS;->CURRENT:Ljava/lang/ref/WeakReference;
+
+        :flat_log
+        if-nez p1, :flat_log_src
+        const-string v0, "flat: null"
+        invoke-static {v0}, $SKIP_ENGINE_CLASS;->log(Ljava/lang/String;)V
+        return-void
+
+        :flat_log_src
+        invoke-virtual {p1}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
+        move-result-object v0
+        invoke-virtual {v0}, Ljava/lang/Class;->getName()Ljava/lang/String;
+        move-result-object v0
+        const-string v1, "flat: "
+        invoke-virtual {v1, v0}, Ljava/lang/String;->concat(Ljava/lang/String;)Ljava/lang/String;
+        move-result-object v0
+        invoke-static {v0}, $SKIP_ENGINE_CLASS;->log(Ljava/lang/String;)V
+        return-void
+
+        :attach
+        invoke-virtual {p1}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
+        move-result-object v0
+        invoke-virtual {v0}, Ljava/lang/Class;->getName()Ljava/lang/String;
+        move-result-object v0
+        const-string v1, "flat: "
+        invoke-virtual {v1, v0}, Ljava/lang/String;->concat(Ljava/lang/String;)Ljava/lang/String;
+        move-result-object v0
+        invoke-static {v0}, $SKIP_ENGINE_CLASS;->log(Ljava/lang/String;)V
+        move-object p1, v2
 
         :family
-        const-string v0, "apply"
+        const-string v0, "apply: "
+        invoke-virtual {p1}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
+        move-result-object v1
+        invoke-virtual {v1}, Ljava/lang/Class;->getName()Ljava/lang/String;
+        move-result-object v1
+        invoke-virtual {v0, v1}, Ljava/lang/String;->concat(Ljava/lang/String;)Ljava/lang/String;
+        move-result-object v0
         invoke-static {v0}, $SKIP_ENGINE_CLASS;->log(Ljava/lang/String;)V
         move-object v2, p1
         check-cast v2, Landroid/graphics/drawable/LayerDrawable;
         invoke-virtual {v2}, Landroid/graphics/drawable/LayerDrawable;->getNumberOfLayers()I
         move-result v3
+        const-string v1, "n"
+        invoke-static {v1, v3}, $SKIP_ENGINE_CLASS;->logInt(Ljava/lang/String;I)V
         if-lez v3, :return
 
         const/4 v0, -0x1
@@ -3448,18 +3825,17 @@ private fun seekbarSectionsSmali(): String = """
         const/4 v1, 0x0
         invoke-virtual {v2, v1}, Landroid/graphics/drawable/LayerDrawable;->getDrawable(I)Landroid/graphics/drawable/Drawable;
         move-result-object v8
-        if-eqz v8, :return
+        # v8 != 0: there is still an inner drawable to wrap, so the no-clip path stays
+        # reachable. Only a genuinely null layer is the dead end (#118 review).
+        if-nez v8, :wrap
+        const-string v1, "nul"
+        invoke-static {v1}, $SKIP_ENGINE_CLASS;->log(Ljava/lang/String;)V
+        return-void
 
         :wrap
         instance-of v5, v8, $PLAYED_SECTIONS_CLASS;
         if-nez v5, :reuse
-        instance-of v5, v8, Lis7/b;
-        if-eqz v5, :rect
         goto :create
-
-        :rect
-        instance-of v5, v8, Lyr7/b;
-        if-eqz v5, :return
 
         :create
         new-instance v9, $PLAYED_SECTIONS_CLASS;
@@ -3490,7 +3866,41 @@ private fun seekbarSectionsSmali(): String = """
         goto :installed
 
         :add_new
-        invoke-virtual {v2, v9}, Landroid/graphics/drawable/LayerDrawable;->addLayer(Landroid/graphics/drawable/Drawable;)V
+        # LayerDrawable.addLayer(Drawable) is hidden framework API: NoSuchMethodError on some
+        # OEM frameworks (Samsung SM-G998W gate, 2026-12-06). Rebuild the container through the
+        # public LayerDrawable(Drawable[]) constructor, copy the layer ids, and re-install it on
+        # the bar — the ProgressBar holds the old object, so identity matters here.
+        invoke-virtual {v2}, Landroid/graphics/drawable/LayerDrawable;->getNumberOfLayers()I
+        move-result v4
+        add-int/lit8 v5, v4, 0x1
+        new-array v5, v5, [Landroid/graphics/drawable/Drawable;
+        const/4 v6, 0x0
+        :rebuild_loop
+        if-ge v6, v4, :rebuild_end
+        invoke-virtual {v2, v6}, Landroid/graphics/drawable/LayerDrawable;->getDrawable(I)Landroid/graphics/drawable/Drawable;
+        move-result-object v7
+        aput-object v7, v5, v6
+        add-int/lit8 v6, v6, 0x1
+        goto :rebuild_loop
+        :rebuild_end
+        aput-object v9, v5, v6
+        new-instance v7, Landroid/graphics/drawable/LayerDrawable;
+        invoke-direct {v7, v5}, Landroid/graphics/drawable/LayerDrawable;-><init>([Landroid/graphics/drawable/Drawable;)V
+        const/4 v6, 0x0
+        :reid_loop
+        if-ge v6, v4, :reid_end
+        invoke-virtual {v2, v6}, Landroid/graphics/drawable/LayerDrawable;->getId(I)I
+        move-result v8
+        invoke-virtual {v7, v6, v8}, Landroid/graphics/drawable/LayerDrawable;->setId(II)V
+        add-int/lit8 v6, v6, 0x1
+        goto :reid_loop
+        :reid_end
+        move-object v2, v7
+        const/4 v0, 0x4
+        invoke-static {p0, v0}, $SKIP_ENGINE_CLASS;->findBar(Landroid/view/View;I)Landroid/widget/ProgressBar;
+        move-result-object v0
+        if-eqz v0, :installed
+        invoke-virtual {v0, v7}, Landroid/widget/ProgressBar;->setProgressDrawable(Landroid/graphics/drawable/Drawable;)V
         goto :installed
 
         :reuse
@@ -3503,6 +3913,10 @@ private fun seekbarSectionsSmali(): String = """
         invoke-direct {v5, v9}, Ljava/lang/ref/WeakReference;-><init>(Ljava/lang/Object;)V
         sput-object v5, $SEEK_SECTIONS_CLASS;->CURRENT:Ljava/lang/ref/WeakReference;
         invoke-virtual {v9}, Landroid/graphics/drawable/Drawable;->invalidateSelf()V
+        # A flat install is a single synthetic layer: there is no separate background layer
+        # for the track pass to wrap, and wrapping the same source twice would paint every
+        # band twice.
+        if-nez v10, :no_track
 
         const/4 v0, -0x1
         const/4 v4, 0x0
@@ -3547,13 +3961,7 @@ private fun seekbarSectionsSmali(): String = """
         :track_type
         instance-of v5, v6, $PLAYED_SECTIONS_CLASS;
         if-nez v5, :track_reuse
-        instance-of v5, v6, Lis7/b;
-        if-eqz v5, :track_rect
         goto :track_wrap
-
-        :track_rect
-        instance-of v5, v6, Lyr7/b;
-        if-eqz v5, :return
 
         :track_wrap
         const-string v1, "twrap"
@@ -3587,8 +3995,21 @@ private fun seekbarSectionsSmali(): String = """
         :track_invalid
         invoke-virtual {v9}, Landroid/graphics/drawable/Drawable;->invalidateSelf()V
 
+        :try_apply_end
+        :no_track
         :return
         return-void
+
+        :apply_fail
+        move-exception v0
+        const-string v1, "apply-fail"
+        invoke-static {v1}, $SKIP_ENGINE_CLASS;->log(Ljava/lang/String;)V
+        invoke-virtual {v0}, Ljava/lang/Object;->toString()Ljava/lang/String;
+        move-result-object v0
+        invoke-static {v0}, $SKIP_ENGINE_CLASS;->log(Ljava/lang/String;)V
+        return-void
+
+        .catch Ljava/lang/Throwable; {:try_apply .. :try_apply_end} :apply_fail
     .end method
 """.trimIndent()
 

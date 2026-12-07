@@ -2,6 +2,7 @@ package app.revanced.patches.vkvideo.sponsorskip
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -19,6 +20,27 @@ class E2eStructuralInvariantsTest {
 
     /** The descriptor constants already end in `;`, so a following `;` doubles it. */
     private fun smali(text: String): String = text.replace(";;", ";")
+
+    /** Comment lines stripped, so a shape match cannot be broken by prose between instructions. */
+    private fun code(body: String): String = body.lineSequence().filterNot { it.trim().startsWith("#") }.joinToString("\n")
+
+    /** Body after a label LINE (a bare `:label`, not a branch operand). */
+    private fun afterLabel(body: String, label: String): String =
+        Regex("(?m)^\\s*:$label\\s*$").find(body)?.let { body.substring(it.range.last) } ?: body
+
+    /** Body before a label LINE. */
+    private fun beforeLabel(body: String, label: String): String =
+        Regex("(?m)^\\s*:$label\\s*$").find(body)?.let { body.substring(0, it.range.first) } ?: body
+
+    /** The draw edge is the stored fraction times the bar width, not the raw fraction. */
+    private fun pixelBeforeDraw(body: String): Boolean {
+        val left = body.indexOf("->fraction:F")
+        val leftMul = body.indexOf("mul-float/2addr v7, v12", left)
+        val right = body.indexOf("->fractionEnd:F")
+        val rightMul = body.indexOf("mul-float/2addr v9, v12", right)
+        val draw = body.indexOf("drawRect(FFFFLandroid/graphics/Paint;)V")
+        return left in 0..leftMul && right in 0..rightMul && rightMul < draw
+    }
 
     private fun method(descriptor: String, prefix: String, name: String): String {
         val source = sponsorSkipSources()[descriptor]!!
@@ -285,6 +307,300 @@ class E2eStructuralInvariantsTest {
             "the band is no longer coloured by the widest overlap",
         )
         assertTrue(colour.contains("aget-object v0, v0, v6"), "the winning segment is never resolved")
+    }
+
+    // ---- #118 flat bar drawable (Android 17) ---------------------------------
+
+    @Test
+    fun `a flat bar drawable is wrapped into a layer list, never dropped`() {
+        val apply = method(SEEK_SECTIONS_CLASS, ".method public static apply", "apply()")
+        // Non-layer must go to :flat (the wrapper) while a layer still short-circuits to
+        // :family: swapping these two was the silent bail on the owner's device.
+        assertTrue(
+            Regex(
+                """instance-of v0, p1, Landroid/graphics/drawable/LayerDrawable;\s+if-nez v0, :family\s+:flat""",
+            ).containsMatchIn(apply),
+            "a non-layer drawable no longer reaches the flat wrapper",
+        )
+        val flat = afterLabel(apply, "flat")
+        // The flat path installs the wrapper itself: no layer container to walk.
+        assertTrue(flat.contains("instance-of v0, p1, ${smali(PLAYED_SECTIONS_CLASS)}"), "an installed wrapper is not recognised")
+        assertTrue(flat.contains("if-eqz v0, :flat_new"), "an installed wrapper still rebuilds")
+        assertTrue(flat.contains("invalidateSelf()V"), "an installed wrapper is not repainted")
+        assertTrue(flat.contains("new-instance v9, ${smali(PLAYED_SECTIONS_CLASS)}"), "no wrapper is allocated")
+        val bar = flat.indexOf("findBar(Landroid/view/View;I)Landroid/widget/ProgressBar;")
+        val install = flat.indexOf("ProgressBar;->setProgressDrawable")
+        assertTrue(bar in 1 until install, "the flat wrapper is not installed on the resolved bar")
+        // A reused wrapper must re-point CURRENT at itself before returning, or invalidate()
+        // after a rebind still targets whichever bar was current before (#118 review).
+        val reuse = beforeLabel(flat, "flat_new")
+        val repoint = reuse.indexOf("sput-object v0, ${smali(SEEK_SECTIONS_CLASS)}->CURRENT:Ljava/lang/ref/WeakReference;")
+        assertTrue(repoint in 1 until reuse.indexOf("invalidateSelf()V"), "a reused flat wrapper leaves CURRENT on the old bar")
+        assertTrue(
+            reuse.contains("WeakReference;-><init>(Ljava/lang/Object;)V"),
+            "the reused wrapper is not stored, only invalidated",
+        )
+        // One synthetic layer has no separate background: the track pass would double-paint.
+        assertTrue(apply.contains("if-nez v10, :no_track"), "the flat install still runs the track pass")
+        // ... which only holds while a flat install actually marks itself in v10.
+        assertTrue(
+            Regex(""":flat\s+const/4 v10, 0x1[\s\S]{0,80}?const/4 v8, 0x4""").containsMatchIn(code(apply)),
+            "a flat install does not set the single-layer marker, so the track pass runs and double-paints",
+        )
+        // #116: the wrap/install runs inside an app layout callback, so it must be contained.
+        assertTrue(
+            apply.contains(".catch Ljava/lang/Throwable; {:try_apply .. :try_apply_end} :apply_fail"),
+            "apply is not wrapped in containment",
+        )
+    }
+
+    /** Branch semantics of the six single-register conditionals used in the emitted smali. */    private fun taken(mnemonic: String, sign: Int): Boolean = when (mnemonic) {
+        "if-lez" -> sign <= 0
+        "if-gtz" -> sign > 0
+        "if-gez" -> sign >= 0
+        "if-ltz" -> sign < 0
+        "if-eqz" -> sign == 0
+        "if-nez" -> sign != 0
+        else -> error("unmapped branch $mnemonic")
+    }
+
+    /** cmpl-float: the sign of (a - b), NaN comparing as not-greater. */
+    private fun cmpSign(a: Float, b: Float): Int = if (a > b) 1 else if (a < b) -1 else 0
+
+    @Test
+    fun `a null drawable resolves the sibling track bar`() {
+        val apply = method(SEEK_SECTIONS_CLASS, ".method public static apply", "apply()")
+        // The resolver must exist in the emitted class: a call to a missing method is a
+        // NoSuchMethodError, which :apply_fail swallows by dropping the whole install.
+        val sibling = method(SEEK_SECTIONS_CLASS, ".method public static siblingBar", "siblingBar()")
+        assertTrue(
+            sponsorSkipSources()[SEEK_SECTIONS_CLASS]!!.contains(".method public static siblingBar(Landroid/view/View;)Landroid/widget/ProgressBar;"),
+            "the declared signature does not match the call site",
+        )
+        assertTrue(
+            requiredMethods.getValue(SEEK_SECTIONS_CLASS).contains("siblingBar:1"),
+            "the method-contract list does not know the resolver",
+        )
+        // The call sits on the null path: only a null drawable may swap in a sibling.
+        assertTrue(
+            Regex("""if-nez p1, :flat_src\s+invoke-static \{p0\}, \Q${smali(SEEK_SECTIONS_CLASS)}\E->siblingBar\(Landroid/view/View;\)Landroid/widget/ProgressBar;""")
+                .containsMatchIn(apply),
+            "the resolver does not run (or does not take the bar) on the null path",
+        )
+        // Resolution walks the parent, never answers with the bar itself, and needs a drawable.
+        assertTrue(sibling.contains("getParent()Landroid/view/ViewParent;"), "the parent is not walked")
+        assertTrue(sibling.contains("ViewGroup;->getChildAt(I)Landroid/view/View;"), "the children are not scanned")
+        assertTrue(sibling.contains("if-eq v4, p0, :next"), "the bar is skipped only by inequality, so every sibling is skipped too")
+        assertTrue(sibling.contains("getProgressDrawable()Landroid/graphics/drawable/Drawable;"), "the sibling is not checked for a drawable")
+        // Evaluated, not just shape-matched: only the bar itself may be skipped, or a usable
+        // sibling is skipped too and the call answers null for the exact case it exists for.
+        val self = Regex("""if-(eq|ne) v4, p0, :next""").find(sibling)
+        assertNotNull(self, "the self-skip branch is gone")
+        fun skips(childIsBar: Boolean) = if (self!!.groupValues[1] == "eq") childIsBar else !childIsBar
+        assertTrue(skips(true), "the bar itself is not skipped")
+        assertFalse(skips(false), "a sibling is skipped as well")
+        assertTrue(sibling.contains("if-eqz v5, :next"), "a drawable-less sibling ends the scan")
+    }
+
+    @Test
+    fun `a wrapped sibling track is replayed so the line survives outside the bands`() {
+        val apply = method(SEEK_SECTIONS_CLASS, ".method public static apply", "apply()")
+        val flat = afterLabel(apply, "flat")
+        val resolved = beforeLabel(flat, "flat_src")
+        // The flag starts on the flat transparent default and only the sibling source turns
+        // it on: the sibling drawable IS the visible track, the flat one has no background.
+        assertTrue(resolved.contains("const/4 v11, 0x0"), "the track flag is not initialised off")
+        val take = resolved.indexOf("getProgressDrawable()Landroid/graphics/drawable/Drawable;")
+        val reassign = resolved.indexOf("move-result-object p1")
+        val mark = resolved.indexOf("const/4 v11, 0x1")
+        assertTrue(take in 1 until mark, "the sibling drawable is not read before the flag is set")
+        assertTrue(reassign in take until mark, "the sibling drawable is not what gets wrapped")
+        // ... and the constructor receives the flag instead of a hard-coded false.
+        val wrap = afterLabel(flat, "flat_new")
+        assertTrue(
+            Regex("""move v4, v11\s+invoke-direct \{v9, p1, v5, v6, v4\}, \S+-><init>\(Landroid/graphics/drawable/Drawable;IIZ\)V""")
+                .containsMatchIn(wrap),
+            "the track flag does not reach the wrapper constructor",
+        )
+        // drawFlat replays the source exactly while track is set (`:nobg` is the skip).
+        val draw = code(method(PLAYED_SECTIONS_CLASS, ".method private drawFlat", "drawFlat()"))
+        val gate = draw.indexOf("if-eqz v2, :nobg")
+        val replay = draw.indexOf("->draw(Landroid/graphics/Canvas;)V", gate)
+        val nobg = Regex("(?m)^\\s*:nobg\\s*$").find(draw)?.range?.first ?: error("the :nobg label is gone")
+        assertTrue(gate > 0 && replay in gate until nobg, "a track wrapper no longer replays its background")
+    }
+
+    @Test
+    fun `an already wrapped sibling is reused, never wrapped twice`() {
+        val apply = method(SEEK_SECTIONS_CLASS, ".method public static apply", "apply()")
+        val flat = beforeLabel(afterLabel(apply, "flat"), "family")
+        // The reuse check must come AFTER the sibling reassignment: otherwise a rebind of a
+        // drawable-less bar wraps the sibling's own (already wrapped) drawable again. Bind
+        // it to the p1 reassignment itself, not just the resolver call: the check could sit
+        // between siblingBar() and the move-result and still wrap the stale null.
+        val take = flat.indexOf("getProgressDrawable()Landroid/graphics/drawable/Drawable;")
+        val reassign = flat.indexOf("move-result-object p1", take)
+        val reuse = flat.indexOf("instance-of v0, p1, ${smali(PLAYED_SECTIONS_CLASS)}")
+        assertTrue(take in 1 until reassign, "the sibling drawable read has no p1 reassignment")
+        assertTrue(reassign in 1 until reuse, "the reuse check still runs before p1 is the sibling drawable")
+        val reuseBlock = beforeLabel(flat, "flat_new")
+        assertTrue(reuseBlock.contains("invalidateSelf()V"), "the reused wrapper is not repainted")
+        assertTrue(reuseBlock.contains("return-void"), "the reuse path still falls through to a fresh wrap")
+        // Exactly one allocation remains on the flat path: a second one means a layer per bind.
+        assertEquals(
+            1,
+            Regex("""new-instance v9, ${Regex.escape(smali(PLAYED_SECTIONS_CLASS))}""").findAll(flat).count(),
+            "the flat path allocates a wrapper more than once",
+        )
+    }
+
+    @Test
+    fun `a non-null fallback layer still reaches the wrapper`() {
+        val apply = method(SEEK_SECTIONS_CLASS, ".method public static apply", "apply()")
+        val fallback = beforeLabel(afterLabel(apply, "fallback"), "wrap")
+        assertTrue(fallback.contains("move-result-object v8"), "the fallback layer is not read")
+        // A non-null inner layer must jump to :wrap; only a null one may log and return.
+        assertTrue(
+            Regex("""move-result-object v8\s+if-nez v8, :wrap""").containsMatchIn(code(fallback)),
+            "a non-null fallback layer falls through to the dead end instead of wrapping",
+        )
+        assertTrue(fallback.contains("const-string v1, \"nul\""), "the null layer is no longer logged")
+        assertTrue(
+            code(fallback).indexOf("if-nez v8, :wrap") < code(fallback).indexOf("const-string v1, \"nul\""),
+            "the dead-end log runs before the branch",
+        )
+        assertTrue(fallback.contains("return-void"), "the dead end no longer returns")
+    }
+
+    @Test
+    fun `a state that exists but cannot draw clears the previous cache`() {
+        val draw = method(PLAYED_SECTIONS_CLASS, ".method public draw", "draw()")
+        // Every read must be bound to the branch it feeds: the same instruction text elsewhere
+        // must not satisfy the assertion (#118 review).
+        // No state at all is the STOP recovery path: the cache must survive it.
+        assertTrue(
+            Regex("""invoke-static \{\}, ${Regex.escape(smali(SKIP_ENGINE_CLASS))}->active\(\)\S+\s+move-result-object v2\s+if-eqz v2, :cached""")
+                .containsMatchIn(code(draw)),
+            "the missing-state STOP recovery no longer keeps the cache",
+        )
+        // A state that exists but carries nothing to draw belongs to a video switch.
+        assertTrue(
+            Regex("""->controller:\S+\s+if-eqz v5, :stale""").containsMatchIn(code(draw)),
+            "a state without a controller keeps the old bands",
+        )
+        assertTrue(
+            Regex("""cmp-long v10, v6, v8\s+if-lez v10, :stale""").containsMatchIn(code(draw)),
+            "a zero-duration state keeps the old bands",
+        )
+        assertTrue(
+            Regex("""->segments:\S+\s+if-eqz v5, :stale\s+array-length v10, v5\s+if-eqz v10, :stale""").containsMatchIn(code(draw)),
+            "an empty segment list keeps the old bands",
+        )
+        // The standalone label, not a `:stale` branch operand: indexOf() would find the first
+        // operand above and compare it against itself.
+        val label = Regex("(?m)^\\s*:stale\\s*$").find(code(draw))?.range?.first
+        assertTrue(label != null, "the standalone :stale label is gone")
+        assertTrue(
+            code(draw).indexOf("if-eqz v5, :stale") < label!!,
+            "the stale label is not reachable from the availability checks",
+        )
+        val stale = code(draw).substring(label)
+        assertTrue(stale.contains("->segments:"), "the stale branch does not drop the cached segments")
+        assertTrue(stale.contains("->duration:"), "the stale branch does not drop the cached duration")
+    }
+
+    @Test
+    fun `a flat source draws the bands from the engine segments`() {
+        val draw = method(PLAYED_SECTIONS_CLASS, ".method public draw", "draw()")
+        assertTrue(
+            Regex("""->flat:Z\s+if-eqz v0, :shaped[\s\S]{0,240}?invoke-direct \{p0\}, \Q${smali(PLAYED_SECTIONS_CLASS)}\E->drawFlat\(\)V""")
+                .containsMatchIn(draw),
+            "draw no longer routes a flat source to drawFlat before the reflective path",
+        )
+        // The flat call is contained (#116): a flat-path fault degrades instead of crashing
+        // the app's draw callback.
+        assertTrue(
+            draw.contains(":try_flat\n") &&
+                draw.indexOf("invoke-direct {p0}, ${smali(PLAYED_SECTIONS_CLASS)}->drawFlat()V") >
+                draw.indexOf(":try_flat\n") &&
+                draw.contains(".catch Ljava/lang/Throwable; {:try_flat .. :try_flat_end} :flat_fail"),
+            "the flat draw is not wrapped in containment",
+        )
+        val flat = method(PLAYED_SECTIONS_CLASS, ".method private drawFlat", "drawFlat()")
+        // Every guard falls through to the source replay, so a flat bar with no segments
+        // still paints its own drawable instead of nothing.
+        assertTrue(flat.contains("if-eqz v0, :source"), "a missing segment array is not handled")
+        assertTrue(flat.contains("if-eqz v1, :source"), "an empty segment array is not handled")
+        assertTrue(flat.contains("if-lez v3, :source"), "a non-positive duration is not handled")
+        assertTrue(flat.contains("->segments:"), "the bands are not taken from the segments")
+        assertTrue(flat.contains("->fraction:F") && flat.contains("->fractionEnd:F"), "the fractions are not written")
+        assertTrue(
+            flat.indexOf("->colour()I") > flat.indexOf("->fractionEnd:F"),
+            "the colour is picked before the end fraction exists",
+        )
+        assertTrue(pixelBeforeDraw(flat), "the normalised fractions are not scaled to pixels before drawRect")
+        assertTrue(flat.contains("drawRect(FFFFLandroid/graphics/Paint;)V"), "the bands are not drawn")
+        // The fractions are bar-local; an inset source starts its line at bounds.left.
+        assertTrue(
+            flat.contains("Rect;->left:I") && flat.contains("add-float v7, v7, v5") && flat.contains("add-float v9, v9, v5"),
+            "the source bounds' left edge is not added to the band edges",
+        )
+        assertTrue(flat.contains("invoke-virtual {v1, v0}, Landroid/graphics/drawable/Drawable;->draw(Landroid/graphics/Canvas;)V"), "the source replay is gone")
+        // A flat background can arrive through the track pass; it must keep its own draw and
+        // follow drawRects' track rule: skip NATIVE, paint category colours.
+        assertTrue(
+            Regex("""->track:Z\s+if-eqz v2, :nobg\s+iget-object v2, v15, \Q${smali(PLAYED_SECTIONS_CLASS)}\E->source:Landroid/graphics/drawable/Drawable;""")
+                .containsMatchIn(code(flat)),
+            "a flat track wrapper no longer replays its background",
+        )
+        assertTrue(
+            Regex("""->track:Z\s+if-eqz v3, :paint\s+sget v3, \Q${smali(PLAYED_SECTIONS_CLASS)}\E->NATIVE:I\s+if-ne v4, v3, :paint\s+goto :next""")
+                .containsMatchIn(code(flat)),
+            "a flat track wrapper no longer skips NATIVE bands the way drawRects does",
+        )
+        // The two paths must keep the same shape, or they drift apart again (#118 review).
+        val rects = method(PLAYED_SECTIONS_CLASS, ".method private drawRects", "drawRects()")
+        assertTrue(
+            Regex("""->track:Z\s+if-eqz v14, :paint_rect\s+sget v14, \Q${smali(PLAYED_SECTIONS_CLASS)}\E->NATIVE:I\s+if-ne v12, v14, :paint_rect\s+goto :step_rect""")
+                .containsMatchIn(code(rects)),
+            "drawRects' own track rule changed shape; the flat copy must be re-derived",
+        )
+    }
+
+    @Test
+    fun `flat bands take the thickness of the track line, not of the host bar`() {
+        val flat = method(PLAYED_SECTIONS_CLASS, ".method private drawFlat", "drawFlat()")
+        val thick = flat.indexOf("->thick:F")
+        val reflect = flat.indexOf("const-string v6, \"g\"")
+        // The progress layer keeps its drawn line height in `g` and paints half of it either
+        // side of the bounds centre; on the 24 dp thumb bar the bounds alone give a 12 dp band.
+        assertTrue(reflect > thick, "the band thickness is not taken from the track line field")
+        assertTrue(
+            flat.contains("getDeclaredField(Ljava/lang/String;)Ljava/lang/reflect/Field;") &&
+                flat.contains("Field;->getFloat(Ljava/lang/Object;)F"),
+            "the line height is not reflected",
+        )
+        // Half the bounds is the fallback for a source without the field: it must stay, and the
+        // reflection must be contained so a foreign field cannot break the draw.
+        assertTrue(flat.contains("Rect;->height()I"), "the bounds fallback is gone")
+        assertTrue(flat.contains(".catch Ljava/lang/Throwable; {:try_g .. :try_g_end} :g_fail"), "the reflection is not contained")
+        // A line can be drawn thicker than its 2 dp bounds; a wildly different `g` must not win.
+        assertTrue(flat.contains("const v7, 0x40400000"), "the ceiling on the reflected height is missing")
+        // The constant alone proves nothing about the branch: evaluate the two emitted guards
+        // with real branch semantics. Bounds height 4 gives a fallback of 2 and a limit of 6.
+        val positive = Regex("""const/4 v6, 0x0\s+cmpl-float v6, v9, v6\s+(if-\w+) v6, :nothick""").find(code(flat))
+        val ceiling = Regex(
+            """const v7, 0x40400000\s+mul-float v6, v6, v7\s+cmpl-float v6, v9, v6\s+(if-\w+) v6, :nothick\s+iput v9, \S+, \S+->thick:F""",
+        ).find(code(flat))
+        assertNotNull(positive, "the nonpositive-g guard lost its shape")
+        assertNotNull(ceiling, "the ceiling guard lost its shape")
+        val fallback = 2f
+        fun overrides(g: Float): Boolean =
+            !taken(positive!!.groupValues[1], cmpSign(g, 0f)) &&
+                !taken(ceiling!!.groupValues[1], cmpSign(g, fallback * 3f))
+        listOf(-1f, 0f).forEach { assertFalse(overrides(it), "a nonpositive g=$it overrides the fallback") }
+        listOf(1f, 2f, 6f).forEach { assertTrue(overrides(it), "a valid g=$it inside the ceiling is rejected") }
+        listOf(7f, 40f).forEach { assertFalse(overrides(it), "an excessive g=$it is accepted") }
     }
 
     @Test
