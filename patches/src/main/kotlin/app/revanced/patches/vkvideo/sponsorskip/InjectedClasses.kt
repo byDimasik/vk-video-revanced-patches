@@ -2915,7 +2915,22 @@ private fun playedSectionsSmali(): String = """
         # directly (the engine state was just refreshed above).
         iget-boolean v0, p0, $PLAYED_SECTIONS_CLASS;->flat:Z
         if-eqz v0, :shaped
+        # Containment (#116): a bug in the flat path must degrade to an uncoloured bar,
+        # never crash the app's draw callback. Throwable covers a VerifyError too.
+        :try_flat
         invoke-direct {p0}, $PLAYED_SECTIONS_CLASS;->drawFlat()V
+        :try_flat_end
+        return-void
+
+        :flat_fail
+        move-exception v0
+        const-string v1, "flat-fail"
+        invoke-static {v1}, $SKIP_ENGINE_CLASS;->log(Ljava/lang/String;)V
+        invoke-virtual {v0}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
+        move-result-object v0
+        invoke-virtual {v0}, Ljava/lang/Class;->getName()Ljava/lang/String;
+        move-result-object v0
+        invoke-static {v0}, $SKIP_ENGINE_CLASS;->log(Ljava/lang/String;)V
         return-void
 
         :shaped
@@ -2963,6 +2978,8 @@ private fun playedSectionsSmali(): String = """
 
         :return
         return-void
+
+        .catch Ljava/lang/Throwable; {:try_flat .. :try_flat_end} :flat_fail
     .end method
 
     .method private drawRounds()V
@@ -3212,7 +3229,7 @@ private fun playedSectionsSmali(): String = """
         move-result v4
         # Same colour rule as drawRects: a progress wrapper paints every colour (native
         # fallback included), a track wrapper only the native ones over its background.
-        iget v3, v15, $PLAYED_SECTIONS_CLASS;->track:Z
+        iget-boolean v3, v15, $PLAYED_SECTIONS_CLASS;->track:Z
         if-eqz v3, :paint
         sget v3, $PLAYED_SECTIONS_CLASS;->NATIVE:I
         if-ne v4, v3, :next
@@ -3512,11 +3529,16 @@ private fun seekbarSectionsSmali(): String = """
     .method public static apply(Landroid/view/View;Landroid/graphics/drawable/Drawable;)V
         .registers 13
 
+        .param p0, "view"
+        .param p1, "drawable"
+
+        # Containment (#116): the wrap/install work runs inside the app's layout callback, so
+        # any extension fault must be logged and swallowed instead of unwinding into the app.
+        # Throwable, because the failure mode seen on device is a VerifyError (an Error).
+        :try_apply
         invoke-static {p0}, $SKIP_ENGINE_CLASS;->rememberBar(Landroid/view/View;)V
         # v10: flat install in progress (see the :flat block).
         const/4 v10, 0x0
-        .param p0, "view"
-        .param p1, "drawable"
 
         # Layer work after a resume starts with no engine state (onRelease dropped it); the
         # remembered video is enough to rebuild the sections the layer draws from (#89).
@@ -3787,9 +3809,23 @@ private fun seekbarSectionsSmali(): String = """
         :track_invalid
         invoke-virtual {v9}, Landroid/graphics/drawable/Drawable;->invalidateSelf()V
 
+        :try_apply_end
         :no_track
         :return
         return-void
+
+        :apply_fail
+        move-exception v0
+        const-string v1, "apply-fail"
+        invoke-static {v1}, $SKIP_ENGINE_CLASS;->log(Ljava/lang/String;)V
+        invoke-virtual {v0}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
+        move-result-object v0
+        invoke-virtual {v0}, Ljava/lang/Class;->getName()Ljava/lang/String;
+        move-result-object v0
+        invoke-static {v0}, $SKIP_ENGINE_CLASS;->log(Ljava/lang/String;)V
+        return-void
+
+        .catch Ljava/lang/Throwable; {:try_apply .. :try_apply_end} :apply_fail
     .end method
 """.trimIndent()
 

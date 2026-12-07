@@ -319,15 +319,29 @@ class E2eStructuralInvariantsTest {
         assertTrue(flat.contains("move-object p1, v2"), "the wrapper does not replace the inspected drawable")
         // One synthetic layer has no separate background: the track pass would double-paint.
         assertTrue(apply.contains("if-nez v10, :no_track"), "the flat install still runs the track pass")
+        // #116: the wrap/install runs inside an app layout callback, so it must be contained.
+        assertTrue(
+            apply.contains(".catch Ljava/lang/Throwable; {:try_apply .. :try_apply_end} :apply_fail"),
+            "apply is not wrapped in containment",
+        )
     }
 
     @Test
     fun `a flat source draws the bands from the engine segments`() {
         val draw = method(PLAYED_SECTIONS_CLASS, ".method public draw", "draw()")
         assertTrue(
-            Regex("""->flat:Z\s+if-eqz v0, :shaped\s+invoke-direct \{p0\}, \Q${smali(PLAYED_SECTIONS_CLASS)}\E->drawFlat\(\)V""")
+            Regex("""->flat:Z\s+if-eqz v0, :shaped[\s\S]{0,240}?invoke-direct \{p0\}, \Q${smali(PLAYED_SECTIONS_CLASS)}\E->drawFlat\(\)V""")
                 .containsMatchIn(draw),
             "draw no longer routes a flat source to drawFlat before the reflective path",
+        )
+        // The flat call is contained (#116): a flat-path fault degrades instead of crashing
+        // the app's draw callback.
+        assertTrue(
+            draw.contains(":try_flat\n") &&
+                draw.indexOf("invoke-direct {p0}, ${smali(PLAYED_SECTIONS_CLASS)}->drawFlat()V") >
+                draw.indexOf(":try_flat\n") &&
+                draw.contains(".catch Ljava/lang/Throwable; {:try_flat .. :try_flat_end} :flat_fail"),
+            "the flat draw is not wrapped in containment",
         )
         val flat = method(PLAYED_SECTIONS_CLASS, ".method private drawFlat", "drawFlat()")
         // Every guard falls through to the source replay, so a flat bar with no segments
