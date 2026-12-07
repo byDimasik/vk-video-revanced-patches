@@ -139,11 +139,11 @@ class SeekbarPatchTest {
             "the fractions are not written before the colour pick")
         assertTrue(flat.contains("->effective:I"), "the flat path does not fill the alpha multiplier")
         // An existing flat layer still goes through the track pass (it is a LayerDrawable by
-        // then), so a flat track wrapper must replay its background and paint only NATIVE
-        // bands — exactly drawRects' rule — instead of dropping the background.
+        // then), so a flat track wrapper must replay its background and skip NATIVE bands —
+        // exactly drawRects' rule — instead of dropping the background.
         val track = flat.substringAfter("->track:Z")
         assertTrue(track.contains("Drawable;->draw(Landroid/graphics/Canvas;)V"), "a flat track source is not replayed")
-        assertTrue(flat.contains("->NATIVE:I"), "the flat track path paints non-native bands too")
+        assertTrue(flat.contains("->NATIVE:I"), "the flat track path has lost its NATIVE comparison")
     }
 
     @Test

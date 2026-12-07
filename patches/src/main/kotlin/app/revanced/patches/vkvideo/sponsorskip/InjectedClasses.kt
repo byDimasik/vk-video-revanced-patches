@@ -150,7 +150,7 @@ internal val requiredMethods = mapOf(
     SKIP_CLICK_CLASS to listOf("<init>:2", "onClick:1"),
     SKIP_LAYOUT_CLASS to listOf("<init>:1", "onLayoutChange:9", "watch:4"),
     PLAYED_SECTIONS_CLASS to listOf("<init>:4", "draw:1", "num:2", "setAlpha:1", "setColorFilter:1", "getOpacity:0", "onBoundsChange:1"),
-    SEEK_SECTIONS_CLASS to listOf("apply:2", "invalidate:0", "relayout:9", "resume:1", "rebind:1"),
+    SEEK_SECTIONS_CLASS to listOf("apply:2", "invalidate:0", "relayout:9", "resume:1", "rebind:1", "siblingBar:1"),
     SEEK_RELAYOUT_CLASS to listOf("<init>:0", "onLayoutChange:9"),
 )
 
@@ -3198,12 +3198,15 @@ private fun playedSectionsSmali(): String = """
         move-result v9
         const/4 v6, 0x0
         cmpl-float v6, v9, v6
+        # cmpl yields the sign of (v9 - v6): branch on v6 <= 0 leaves the fallback for a
+        # missing or nonpositive `g`.
         if-lez v6, :nothick
         iget v6, v15, $PLAYED_SECTIONS_CLASS;->thick:F
         const v7, 0x40400000
         mul-float v6, v6, v7
         cmpl-float v6, v9, v6
-        if-lez v6, :nothick
+        # ... and on v6 > 0 the value is ABOVE the 3x ceiling, so the fallback stays too.
+        if-gtz v6, :nothick
         iput v9, v15, $PLAYED_SECTIONS_CLASS;->thick:F
         :try_g_end
         goto :nothick
@@ -3278,12 +3281,15 @@ private fun playedSectionsSmali(): String = """
         :nolog_fe
         invoke-direct {v15}, $PLAYED_SECTIONS_CLASS;->colour()I
         move-result v4
-        # Same colour rule as drawRects: a progress wrapper paints every colour (native
-        # fallback included), a track wrapper only the native ones over its background.
+        # Same colour rule as drawRects, whose branch is identical: a progress wrapper
+        # paints every colour (native fallback included) and a track wrapper only the
+        # category ones over its replayed background.
         iget-boolean v3, v15, $PLAYED_SECTIONS_CLASS;->track:Z
         if-eqz v3, :paint
         sget v3, $PLAYED_SECTIONS_CLASS;->NATIVE:I
-        if-ne v4, v3, :next
+        # v4 != NATIVE: a category colour is exactly what a track wrapper still paints.
+        if-ne v4, v3, :paint
+        goto :next
 
         :paint
         iget v3, v15, $PLAYED_SECTIONS_CLASS;->effective:I
@@ -3590,6 +3596,57 @@ private fun seekbarSectionsSmali(): String = """
         return-void
     .end method
 
+    # A bar the app has not filled yet carries no progress drawable, but the line the user
+    # sees lives on the track bar sharing its parent. Resolve that one instead of giving up
+    # on the install. Non-static callers pass the bar (or the seek container); the first
+    # sibling ProgressBar that carries a drawable of its own wins (#118 review).
+    .method public static siblingBar(Landroid/view/View;)Landroid/widget/ProgressBar;
+        .registers 7
+
+        if-eqz p0, :null
+        instance-of v0, p0, Landroid/widget/ProgressBar;
+        # v0 != 0: p0 already is the bar, only its parent has to be walked.
+        if-nez v0, :have
+        const/4 v0, 0x4
+        invoke-static {p0, v0}, $SKIP_ENGINE_CLASS;->findBar(Landroid/view/View;I)Landroid/widget/ProgressBar;
+        move-result-object p0
+        if-eqz p0, :null
+
+        :have
+        invoke-virtual {p0}, Landroid/view/View;->getParent()Landroid/view/ViewParent;
+        move-result-object v1
+        instance-of v0, v1, Landroid/view/ViewGroup;
+        if-eqz v0, :null
+        check-cast v1, Landroid/view/ViewGroup;
+        const/4 v2, 0x0
+
+        :loop
+        invoke-virtual {v1}, Landroid/view/ViewGroup;->getChildCount()I
+        move-result v3
+        if-ge v2, v3, :null
+        invoke-virtual {v1, v2}, Landroid/view/ViewGroup;->getChildAt(I)Landroid/view/View;
+        move-result-object v4
+        if-eqz v4, :next
+        # The bar itself is never its own sibling.
+        if-ne v4, p0, :next
+        instance-of v0, v4, Landroid/widget/ProgressBar;
+        if-eqz v0, :next
+        check-cast v4, Landroid/widget/ProgressBar;
+        invoke-virtual {v4}, Landroid/widget/ProgressBar;->getProgressDrawable()Landroid/graphics/drawable/Drawable;
+        move-result-object v5
+        # A sibling without a drawable is as blind as the bar we came from: keep looking.
+        if-eqz v5, :next
+        return-object v4
+
+        :next
+        add-int/lit8 v2, v2, 0x1
+        goto :loop
+
+        :null
+        const/4 v0, 0x0
+        return-object v0
+    .end method
+
     .method public static apply(Landroid/view/View;Landroid/graphics/drawable/Drawable;)V
         .registers 13
 
@@ -3621,19 +3678,28 @@ private fun seekbarSectionsSmali(): String = """
         # layer in — `seek/a.t()` builds is7/c only while its e flag is 0 (`if-nez v0, :cond_116`
         # skips the whole build), while the only setProgressDrawable it performs is restoring
         # that same flat `g` on an empty list; `seek/c.<init>` always constructs it with e=1.
-        # So a flat drawable is the terminal state: wrap it in our own one-layer list, install it
-        # on the bar, and let the ordinary walk wrap the layer (#118).
+        # So a flat drawable is the terminal state: wrap it directly in our own band layer,
+        # install it on the bar, and skip the layer walk (#118).
         instance-of v0, p1, Landroid/graphics/drawable/LayerDrawable;
         if-nez v0, :family
 
         :flat
-        # A wrapper we installed already comes back as the bar's own drawable: repaint it.
+        # A wrapper we installed already comes back as the bar's own drawable: repaint it
+        # and re-point CURRENT at it, or a rebind of an older bar would leave invalidate()
+        # aimed at whichever bar happened to be current before (#118 review).
         instance-of v0, p1, $PLAYED_SECTIONS_CLASS
         if-eqz v0, :flat_new
+        new-instance v0, Ljava/lang/ref/WeakReference;
+        invoke-direct {v0, p1}, Ljava/lang/ref/WeakReference;-><init>(Ljava/lang/Object;)V
+        sput-object v0, $SEEK_SECTIONS_CLASS;->CURRENT:Ljava/lang/ref/WeakReference;
         invoke-virtual {p1}, Landroid/graphics/drawable/Drawable;->invalidateSelf()V
         return-void
 
         :flat_new
+        # v10 marks the synthetic single-layer install: there is no separate background
+        # layer for the track pass to wrap, and wrapping the same source twice would paint
+        # every band twice.
+        const/4 v10, 0x1
         const/4 v8, 0x4
         invoke-static {p0, v8}, $SKIP_ENGINE_CLASS;->findBar(Landroid/view/View;I)Landroid/widget/ProgressBar;
         move-result-object v8
@@ -3751,7 +3817,9 @@ private fun seekbarSectionsSmali(): String = """
         const/4 v1, 0x0
         invoke-virtual {v2, v1}, Landroid/graphics/drawable/LayerDrawable;->getDrawable(I)Landroid/graphics/drawable/Drawable;
         move-result-object v8
-        if-eqz v8, :wrap
+        # v8 != 0: there is still an inner drawable to wrap, so the no-clip path stays
+        # reachable. Only a genuinely null layer is the dead end (#118 review).
+        if-nez v8, :wrap
         const-string v1, "nul"
         invoke-static {v1}, $SKIP_ENGINE_CLASS;->log(Ljava/lang/String;)V
         return-void

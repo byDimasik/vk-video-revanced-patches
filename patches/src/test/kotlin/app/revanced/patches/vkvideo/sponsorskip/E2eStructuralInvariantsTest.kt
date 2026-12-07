@@ -2,6 +2,7 @@ package app.revanced.patches.vkvideo.sponsorskip
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -19,6 +20,17 @@ class E2eStructuralInvariantsTest {
 
     /** The descriptor constants already end in `;`, so a following `;` doubles it. */
     private fun smali(text: String): String = text.replace(";;", ";")
+
+    /** Comment lines stripped, so a shape match cannot be broken by prose between instructions. */
+    private fun code(body: String): String = body.lineSequence().filterNot { it.trim().startsWith("#") }.joinToString("\n")
+
+    /** Body after a label LINE (a bare `:label`, not a branch operand). */
+    private fun afterLabel(body: String, label: String): String =
+        Regex("(?m)^\\s*:$label\\s*$").find(body)?.let { body.substring(it.range.last) } ?: body
+
+    /** Body before a label LINE. */
+    private fun beforeLabel(body: String, label: String): String =
+        Regex("(?m)^\\s*:$label\\s*$").find(body)?.let { body.substring(0, it.range.first) } ?: body
 
     /** The draw edge is the stored fraction times the bar width, not the raw fraction. */
     private fun pixelBeforeDraw(body: String): Boolean {
@@ -310,7 +322,7 @@ class E2eStructuralInvariantsTest {
             ).containsMatchIn(apply),
             "a non-layer drawable no longer reaches the flat wrapper",
         )
-        val flat = apply.substringAfter("\n    :flat\n")
+        val flat = afterLabel(apply, "flat")
         // The flat path installs the wrapper itself: no layer container to walk.
         assertTrue(flat.contains("instance-of v0, p1, ${smali(PLAYED_SECTIONS_CLASS)}"), "an installed wrapper is not recognised")
         assertTrue(flat.contains("if-eqz v0, :flat_new"), "an installed wrapper still rebuilds")
@@ -319,8 +331,22 @@ class E2eStructuralInvariantsTest {
         val bar = flat.indexOf("findBar(Landroid/view/View;I)Landroid/widget/ProgressBar;")
         val install = flat.indexOf("ProgressBar;->setProgressDrawable")
         assertTrue(bar in 1 until install, "the flat wrapper is not installed on the resolved bar")
+        // A reused wrapper must re-point CURRENT at itself before returning, or invalidate()
+        // after a rebind still targets whichever bar was current before (#118 review).
+        val reuse = beforeLabel(flat, "flat_new")
+        val repoint = reuse.indexOf("sput-object v0, ${smali(SEEK_SECTIONS_CLASS)}->CURRENT:Ljava/lang/ref/WeakReference;")
+        assertTrue(repoint in 1 until reuse.indexOf("invalidateSelf()V"), "a reused flat wrapper leaves CURRENT on the old bar")
+        assertTrue(
+            reuse.contains("WeakReference;-><init>(Ljava/lang/Object;)V"),
+            "the reused wrapper is not stored, only invalidated",
+        )
         // One synthetic layer has no separate background: the track pass would double-paint.
         assertTrue(apply.contains("if-nez v10, :no_track"), "the flat install still runs the track pass")
+        // ... which only holds while a flat install actually marks itself in v10.
+        assertTrue(
+            Regex("""if-eqz v0, :flat_new[\s\S]{0,400}?const/4 v10, 0x1[\s\S]{0,60}?const/4 v8, 0x4""").containsMatchIn(code(flat)),
+            "a flat install does not set the single-layer marker, so the track pass runs and double-paints",
+        )
         // #116: the wrap/install runs inside an app layout callback, so it must be contained.
         assertTrue(
             apply.contains(".catch Ljava/lang/Throwable; {:try_apply .. :try_apply_end} :apply_fail"),
@@ -328,22 +354,100 @@ class E2eStructuralInvariantsTest {
         )
     }
 
+    /** Branch semantics of the six single-register conditionals used in the emitted smali. */    private fun taken(mnemonic: String, sign: Int): Boolean = when (mnemonic) {
+        "if-lez" -> sign <= 0
+        "if-gtz" -> sign > 0
+        "if-gez" -> sign >= 0
+        "if-ltz" -> sign < 0
+        "if-eqz" -> sign == 0
+        "if-nez" -> sign != 0
+        else -> error("unmapped branch $mnemonic")
+    }
+
+    /** cmpl-float: the sign of (a - b), NaN comparing as not-greater. */
+    private fun cmpSign(a: Float, b: Float): Int = if (a > b) 1 else if (a < b) -1 else 0
+
+    @Test
+    fun `a null drawable resolves the sibling track bar`() {
+        val apply = method(SEEK_SECTIONS_CLASS, ".method public static apply", "apply()")
+        // The resolver must exist in the emitted class: a call to a missing method is a
+        // NoSuchMethodError, which :apply_fail swallows by dropping the whole install.
+        val sibling = method(SEEK_SECTIONS_CLASS, ".method public static siblingBar", "siblingBar()")
+        assertTrue(
+            sponsorSkipSources()[SEEK_SECTIONS_CLASS]!!.contains(".method public static siblingBar(Landroid/view/View;)Landroid/widget/ProgressBar;"),
+            "the declared signature does not match the call site",
+        )
+        assertTrue(
+            requiredMethods.getValue(SEEK_SECTIONS_CLASS).contains("siblingBar:1"),
+            "the method-contract list does not know the resolver",
+        )
+        // The call sits on the null path: only a null drawable may swap in a sibling.
+        assertTrue(
+            Regex("""if-nez p1, :flat_src\s+invoke-static \{p0\}, \Q${smali(SEEK_SECTIONS_CLASS)}\E->siblingBar\(Landroid/view/View;\)Landroid/widget/ProgressBar;""")
+                .containsMatchIn(apply),
+            "the resolver does not run (or does not take the bar) on the null path",
+        )
+        // Resolution walks the parent, never answers with the bar itself, and needs a drawable.
+        assertTrue(sibling.contains("getParent()Landroid/view/ViewParent;"), "the parent is not walked")
+        assertTrue(sibling.contains("ViewGroup;->getChildAt(I)Landroid/view/View;"), "the children are not scanned")
+        assertTrue(sibling.contains("if-ne v4, p0, :next"), "the bar can be returned as its own sibling")
+        assertTrue(sibling.contains("getProgressDrawable()Landroid/graphics/drawable/Drawable;"), "the sibling is not checked for a drawable")
+        assertTrue(sibling.contains("if-eqz v5, :next"), "a drawable-less sibling ends the scan")
+    }
+
+    @Test
+    fun `a non-null fallback layer still reaches the wrapper`() {
+        val apply = method(SEEK_SECTIONS_CLASS, ".method public static apply", "apply()")
+        val fallback = beforeLabel(afterLabel(apply, "fallback"), "wrap")
+        assertTrue(fallback.contains("move-result-object v8"), "the fallback layer is not read")
+        // A non-null inner layer must jump to :wrap; only a null one may log and return.
+        assertTrue(
+            Regex("""move-result-object v8\s+if-nez v8, :wrap""").containsMatchIn(code(fallback)),
+            "a non-null fallback layer falls through to the dead end instead of wrapping",
+        )
+        assertTrue(fallback.contains("const-string v1, \"nul\""), "the null layer is no longer logged")
+        assertTrue(
+            code(fallback).indexOf("if-nez v8, :wrap") < code(fallback).indexOf("const-string v1, \"nul\""),
+            "the dead-end log runs before the branch",
+        )
+        assertTrue(fallback.contains("return-void"), "the dead end no longer returns")
+    }
+
     @Test
     fun `a state that exists but cannot draw clears the previous cache`() {
         val draw = method(PLAYED_SECTIONS_CLASS, ".method public draw", "draw()")
+        // Every read must be bound to the branch it feeds: the same instruction text elsewhere
+        // must not satisfy the assertion (#118 review).
         // No state at all is the STOP recovery path: the cache must survive it.
-        assertTrue(draw.contains("if-eqz v2, :cached"), "the missing-state STOP recovery no longer keeps the cache")
-        // A state that exists but carries nothing to draw belongs to a video switch.
-        assertTrue(draw.contains("if-eqz v5, :stale"), "a state without a controller keeps the old bands")
-        assertTrue(draw.contains("if-lez v10, :stale"), "a zero-duration state keeps the old bands")
-        assertTrue(draw.contains("if-eqz v10, :stale"), "an empty segment list keeps the old bands")
-        val stale = draw.substringAfter("        :stale\n")
-        assertTrue(stale.contains("->segments:"), "the stale branch does not drop the cached segments")
-        assertTrue(stale.contains("->duration:"), "the stale branch does not drop the cached duration")
         assertTrue(
-            draw.indexOf("if-eqz v5, :stale") < draw.indexOf(":stale"),
+            Regex("""invoke-static \{\}, ${Regex.escape(smali(SKIP_ENGINE_CLASS))}->active\(\)\S+\s+move-result-object v2\s+if-eqz v2, :cached""")
+                .containsMatchIn(code(draw)),
+            "the missing-state STOP recovery no longer keeps the cache",
+        )
+        // A state that exists but carries nothing to draw belongs to a video switch.
+        assertTrue(
+            Regex("""->controller:\S+\s+if-eqz v5, :stale""").containsMatchIn(code(draw)),
+            "a state without a controller keeps the old bands",
+        )
+        assertTrue(
+            Regex("""cmp-long v10, v6, v8\s+if-lez v10, :stale""").containsMatchIn(code(draw)),
+            "a zero-duration state keeps the old bands",
+        )
+        assertTrue(
+            Regex("""->segments:\S+\s+if-eqz v5, :stale\s+array-length v10, v5\s+if-eqz v10, :stale""").containsMatchIn(code(draw)),
+            "an empty segment list keeps the old bands",
+        )
+        // The standalone label, not a `:stale` branch operand: indexOf() would find the first
+        // operand above and compare it against itself.
+        val label = Regex("(?m)^\\s*:stale\\s*$").find(code(draw))?.range?.first
+        assertTrue(label != null, "the standalone :stale label is gone")
+        assertTrue(
+            code(draw).indexOf("if-eqz v5, :stale") < label!!,
             "the stale label is not reachable from the availability checks",
         )
+        val stale = code(draw).substring(label)
+        assertTrue(stale.contains("->segments:"), "the stale branch does not drop the cached segments")
+        assertTrue(stale.contains("->duration:"), "the stale branch does not drop the cached duration")
     }
 
     @Test
@@ -384,16 +488,23 @@ class E2eStructuralInvariantsTest {
         )
         assertTrue(flat.contains("invoke-virtual {v1, v0}, Landroid/graphics/drawable/Drawable;->draw(Landroid/graphics/Canvas;)V"), "the source replay is gone")
         // A flat background can arrive through the track pass; it must keep its own draw and
-        // stay on the NATIVE-only colour rule (drawRects' track branch).
+        // follow drawRects' track rule: skip NATIVE, paint category colours.
         assertTrue(
             Regex("""->track:Z\s+if-eqz v2, :nobg\s+iget-object v2, v15, \Q${smali(PLAYED_SECTIONS_CLASS)}\E->source:Landroid/graphics/drawable/Drawable;""")
-                .containsMatchIn(flat),
+                .containsMatchIn(code(flat)),
             "a flat track wrapper no longer replays its background",
         )
         assertTrue(
-            Regex("""->track:Z\s+if-eqz v3, :paint\s+sget v3, \Q${smali(PLAYED_SECTIONS_CLASS)}\E->NATIVE:I\s+if-ne v4, v3, :next""")
-                .containsMatchIn(flat),
-            "a flat track wrapper no longer skips non-native bands",
+            Regex("""->track:Z\s+if-eqz v3, :paint\s+sget v3, \Q${smali(PLAYED_SECTIONS_CLASS)}\E->NATIVE:I\s+if-ne v4, v3, :paint\s+goto :next""")
+                .containsMatchIn(code(flat)),
+            "a flat track wrapper no longer skips NATIVE bands the way drawRects does",
+        )
+        // The two paths must keep the same shape, or they drift apart again (#118 review).
+        val rects = method(PLAYED_SECTIONS_CLASS, ".method private drawRects", "drawRects()")
+        assertTrue(
+            Regex("""->track:Z\s+if-eqz v14, :paint_rect\s+sget v14, \Q${smali(PLAYED_SECTIONS_CLASS)}\E->NATIVE:I\s+if-ne v12, v14, :paint_rect\s+goto :step_rect""")
+                .containsMatchIn(code(rects)),
+            "drawRects' own track rule changed shape; the flat copy must be re-derived",
         )
     }
 
@@ -416,6 +527,21 @@ class E2eStructuralInvariantsTest {
         assertTrue(flat.contains(".catch Ljava/lang/Throwable; {:try_g .. :try_g_end} :g_fail"), "the reflection is not contained")
         // A line can be drawn thicker than its 2 dp bounds; a wildly different `g` must not win.
         assertTrue(flat.contains("const v7, 0x40400000"), "the ceiling on the reflected height is missing")
+        // The constant alone proves nothing about the branch: evaluate the two emitted guards
+        // with real branch semantics. Bounds height 4 gives a fallback of 2 and a limit of 6.
+        val positive = Regex("""const/4 v6, 0x0\s+cmpl-float v6, v9, v6\s+(if-\w+) v6, :nothick""").find(code(flat))
+        val ceiling = Regex(
+            """const v7, 0x40400000\s+mul-float v6, v6, v7\s+cmpl-float v6, v9, v6\s+(if-\w+) v6, :nothick\s+iput v9, \S+, \S+->thick:F""",
+        ).find(code(flat))
+        assertNotNull(positive, "the nonpositive-g guard lost its shape")
+        assertNotNull(ceiling, "the ceiling guard lost its shape")
+        val fallback = 2f
+        fun overrides(g: Float): Boolean =
+            !taken(positive!!.groupValues[1], cmpSign(g, 0f)) &&
+                !taken(ceiling!!.groupValues[1], cmpSign(g, fallback * 3f))
+        listOf(-1f, 0f).forEach { assertFalse(overrides(it), "a nonpositive g=$it overrides the fallback") }
+        listOf(1f, 2f, 6f).forEach { assertTrue(overrides(it), "a valid g=$it inside the ceiling is rejected") }
+        listOf(7f, 40f).forEach { assertFalse(overrides(it), "an excessive g=$it is accepted") }
     }
 
     @Test
