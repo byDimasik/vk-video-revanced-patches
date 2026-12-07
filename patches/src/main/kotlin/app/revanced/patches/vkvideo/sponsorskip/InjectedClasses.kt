@@ -3648,7 +3648,7 @@ private fun seekbarSectionsSmali(): String = """
     .end method
 
     .method public static apply(Landroid/view/View;Landroid/graphics/drawable/Drawable;)V
-        .registers 13
+        .registers 14
 
         .param p0, "view"
         .param p1, "drawable"
@@ -3684,22 +3684,14 @@ private fun seekbarSectionsSmali(): String = """
         if-nez v0, :family
 
         :flat
-        # A wrapper we installed already comes back as the bar's own drawable: repaint it
-        # and re-point CURRENT at it, or a rebind of an older bar would leave invalidate()
-        # aimed at whichever bar happened to be current before (#118 review).
-        instance-of v0, p1, $PLAYED_SECTIONS_CLASS
-        if-eqz v0, :flat_new
-        new-instance v0, Ljava/lang/ref/WeakReference;
-        invoke-direct {v0, p1}, Ljava/lang/ref/WeakReference;-><init>(Ljava/lang/Object;)V
-        sput-object v0, $SEEK_SECTIONS_CLASS;->CURRENT:Ljava/lang/ref/WeakReference;
-        invoke-virtual {p1}, Landroid/graphics/drawable/Drawable;->invalidateSelf()V
-        return-void
-
-        :flat_new
         # v10 marks the synthetic single-layer install: there is no separate background
         # layer for the track pass to wrap, and wrapping the same source twice would paint
         # every band twice.
         const/4 v10, 0x1
+        # v11: the source came off the sibling track bar, whose drawable is the visible line.
+        # It is a real background, so the wrapper replays it (track=true) and the track stays
+        # visible outside the bands; the flat transparent bar has no background to replay.
+        const/4 v11, 0x0
         const/4 v8, 0x4
         invoke-static {p0, v8}, $SKIP_ENGINE_CLASS;->findBar(Landroid/view/View;I)Landroid/widget/ProgressBar;
         move-result-object v8
@@ -3712,13 +3704,29 @@ private fun seekbarSectionsSmali(): String = """
         invoke-virtual {v3}, Landroid/widget/ProgressBar;->getProgressDrawable()Landroid/graphics/drawable/Drawable;
         move-result-object p1
         if-eqz p1, :flat_src
+        const/4 v11, 0x1
         move-object v8, v3
 
+        # The reuse check runs only now, after the sibling reassignment: the sibling's
+        # drawable may itself already be our wrapper from an earlier bind, and wrapping a
+        # wrapper adds a layer per rebind (#118 review).
         :flat_src
+        instance-of v0, p1, $PLAYED_SECTIONS_CLASS
+        if-eqz v0, :flat_new
+        # A wrapper we installed already comes back as the bar's own drawable: repaint it
+        # and re-point CURRENT at it, or a rebind of an older bar would leave invalidate()
+        # aimed at whichever bar happened to be current before (#118 review).
+        new-instance v0, Ljava/lang/ref/WeakReference;
+        invoke-direct {v0, p1}, Ljava/lang/ref/WeakReference;-><init>(Ljava/lang/Object;)V
+        sput-object v0, $SEEK_SECTIONS_CLASS;->CURRENT:Ljava/lang/ref/WeakReference;
+        invoke-virtual {p1}, Landroid/graphics/drawable/Drawable;->invalidateSelf()V
+        return-void
+
+        :flat_new
         new-instance v9, $PLAYED_SECTIONS_CLASS;
         const/16 v5, 0xff
         const/16 v6, 0xff
-        const/4 v4, 0x0
+        move v4, v11
         invoke-direct {v9, p1, v5, v6, v4}, $PLAYED_SECTIONS_CLASS;-><init>(Landroid/graphics/drawable/Drawable;IIZ)V
         if-eqz v8, :flat_log
         invoke-virtual {v8, v9}, Landroid/widget/ProgressBar;->setProgressDrawable(Landroid/graphics/drawable/Drawable;)V

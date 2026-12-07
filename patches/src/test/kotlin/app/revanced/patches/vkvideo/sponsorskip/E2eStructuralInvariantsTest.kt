@@ -344,7 +344,7 @@ class E2eStructuralInvariantsTest {
         assertTrue(apply.contains("if-nez v10, :no_track"), "the flat install still runs the track pass")
         // ... which only holds while a flat install actually marks itself in v10.
         assertTrue(
-            Regex("""if-eqz v0, :flat_new[\s\S]{0,400}?const/4 v10, 0x1[\s\S]{0,60}?const/4 v8, 0x4""").containsMatchIn(code(flat)),
+            Regex(""":flat\s+const/4 v10, 0x1[\s\S]{0,80}?const/4 v8, 0x4""").containsMatchIn(code(apply)),
             "a flat install does not set the single-layer marker, so the track pass runs and double-paints",
         )
         // #116: the wrap/install runs inside an app layout callback, so it must be contained.
@@ -400,6 +400,54 @@ class E2eStructuralInvariantsTest {
         assertTrue(skips(true), "the bar itself is not skipped")
         assertFalse(skips(false), "a sibling is skipped as well")
         assertTrue(sibling.contains("if-eqz v5, :next"), "a drawable-less sibling ends the scan")
+    }
+
+    @Test
+    fun `a wrapped sibling track is replayed so the line survives outside the bands`() {
+        val apply = method(SEEK_SECTIONS_CLASS, ".method public static apply", "apply()")
+        val flat = afterLabel(apply, "flat")
+        val resolved = beforeLabel(flat, "flat_src")
+        // The flag starts on the flat transparent default and only the sibling source turns
+        // it on: the sibling drawable IS the visible track, the flat one has no background.
+        assertTrue(resolved.contains("const/4 v11, 0x0"), "the track flag is not initialised off")
+        val take = resolved.indexOf("getProgressDrawable()Landroid/graphics/drawable/Drawable;")
+        val reassign = resolved.indexOf("move-result-object p1")
+        val mark = resolved.indexOf("const/4 v11, 0x1")
+        assertTrue(take in 1 until mark, "the sibling drawable is not read before the flag is set")
+        assertTrue(reassign in take until mark, "the sibling drawable is not what gets wrapped")
+        // ... and the constructor receives the flag instead of a hard-coded false.
+        val wrap = afterLabel(flat, "flat_new")
+        assertTrue(
+            Regex("""move v4, v11\s+invoke-direct \{v9, p1, v5, v6, v4\}, \S+-><init>\(Landroid/graphics/drawable/Drawable;IIZ\)V""")
+                .containsMatchIn(wrap),
+            "the track flag does not reach the wrapper constructor",
+        )
+        // drawFlat replays the source exactly while track is set (`:nobg` is the skip).
+        val draw = code(method(PLAYED_SECTIONS_CLASS, ".method private drawFlat", "drawFlat()"))
+        val gate = draw.indexOf("if-eqz v2, :nobg")
+        val replay = draw.indexOf("->draw(Landroid/graphics/Canvas;)V", gate)
+        val nobg = Regex("(?m)^\\s*:nobg\\s*$").find(draw)?.range?.first ?: error("the :nobg label is gone")
+        assertTrue(gate > 0 && replay in gate until nobg, "a track wrapper no longer replays its background")
+    }
+
+    @Test
+    fun `an already wrapped sibling is reused, never wrapped twice`() {
+        val apply = method(SEEK_SECTIONS_CLASS, ".method public static apply", "apply()")
+        val flat = beforeLabel(afterLabel(apply, "flat"), "family")
+        // The reuse check must come AFTER the sibling reassignment: otherwise a rebind of a
+        // drawable-less bar wraps the sibling's own (already wrapped) drawable again.
+        val siblingCall = flat.indexOf("siblingBar(Landroid/view/View;)Landroid/widget/ProgressBar;")
+        val reuse = flat.indexOf("instance-of v0, p1, ${smali(PLAYED_SECTIONS_CLASS)}")
+        assertTrue(siblingCall in 1 until reuse, "the reuse check still runs before the sibling reassignment")
+        val reuseBlock = beforeLabel(flat, "flat_new")
+        assertTrue(reuseBlock.contains("invalidateSelf()V"), "the reused wrapper is not repainted")
+        assertTrue(reuseBlock.contains("return-void"), "the reuse path still falls through to a fresh wrap")
+        // Exactly one allocation remains on the flat path: a second one means a layer per bind.
+        assertEquals(
+            1,
+            Regex("""new-instance v9, ${Regex.escape(smali(PLAYED_SECTIONS_CLASS))}""").findAll(flat).count(),
+            "the flat path allocates a wrapper more than once",
+        )
     }
 
     @Test
