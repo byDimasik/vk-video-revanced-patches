@@ -6,7 +6,7 @@ Lapp/revanced/extension/sponsorskip/Episodes;#read(Lcom/vk/dto/common/VideoFile;
 Lapp/revanced/extension/sponsorskip/PlayedSections;#<init>(Landroid/graphics/drawable/Drawable;IIZ)V	if-eqz,if-eqz
 Lapp/revanced/extension/sponsorskip/PlayedSections;#colour()I	if-eqz,if-eqz,if-lez,if-eqz,if-ge,if-gtz,if-gtz,if-eqz,if-lez,if-eqz,if-ltz,if-eqz,if-ltz,if-eqz,if-eq,if-eqz,if-eqz
 Lapp/revanced/extension/sponsorskip/PlayedSections;#draw(Landroid/graphics/Canvas;)V	if-eqz,if-nez,if-lez,if-nez,if-eqz,if-eqz,if-lez,if-eqz,if-eqz,if-eqz,if-eqz,if-eqz,if-eqz,if-eqz,if-eqz
-Lapp/revanced/extension/sponsorskip/PlayedSections;#drawFlat()V	if-eqz,if-eqz,if-lez,if-lez,if-eqz,if-lez,if-lez,if-eqz,if-eqz,if-eqz,if-ge,if-eqz,if-eqz,if-ne,if-eqz,if-eqz
+Lapp/revanced/extension/sponsorskip/PlayedSections;#drawFlat()V	if-eqz,if-eqz,if-lez,if-lez,if-eqz,if-lez,if-lez,if-eqz,if-eqz,if-eqz,if-ge,if-eqz,if-eqz,if-ne,if-eqz,if-eqz,if-eqz
 Lapp/revanced/extension/sponsorskip/PlayedSections;#drawRects()V	if-ge,if-eqz,if-ne
 Lapp/revanced/extension/sponsorskip/PlayedSections;#drawRounds()V	if-ge,if-ne,if-eqz,if-ne,if-eqz
 Lapp/revanced/extension/sponsorskip/PlayedSections;#getOpacity()I	if-ne

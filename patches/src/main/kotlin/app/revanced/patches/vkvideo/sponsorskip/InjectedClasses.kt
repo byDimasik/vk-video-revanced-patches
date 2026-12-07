@@ -3293,6 +3293,17 @@ private fun playedSectionsSmali(): String = """
         mul-float/2addr v7, v12
         iget v9, v15, $PLAYED_SECTIONS_CLASS;->fractionEnd:F
         mul-float/2addr v9, v12
+        # The fractions are bar-local: an inset source still starts its line at bounds.left.
+        iget-object v3, v15, $PLAYED_SECTIONS_CLASS;->source:Landroid/graphics/drawable/Drawable;
+        if-eqz v3, :noleft
+        invoke-virtual {v3}, Landroid/graphics/drawable/Drawable;->getBounds()Landroid/graphics/Rect;
+        move-result-object v5
+        iget v5, v5, Landroid/graphics/Rect;->left:I
+        int-to-float v5, v5
+        add-float v7, v7, v5
+        add-float v9, v9, v5
+
+        :noleft
         invoke-virtual/range {v6 .. v11}, Landroid/graphics/Canvas;->drawRect(FFFFLandroid/graphics/Paint;)V
 
         :next

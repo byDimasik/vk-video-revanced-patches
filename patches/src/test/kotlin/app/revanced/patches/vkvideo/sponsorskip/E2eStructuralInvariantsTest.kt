@@ -377,6 +377,11 @@ class E2eStructuralInvariantsTest {
         )
         assertTrue(pixelBeforeDraw(flat), "the normalised fractions are not scaled to pixels before drawRect")
         assertTrue(flat.contains("drawRect(FFFFLandroid/graphics/Paint;)V"), "the bands are not drawn")
+        // The fractions are bar-local; an inset source starts its line at bounds.left.
+        assertTrue(
+            flat.contains("Rect;->left:I") && flat.contains("add-float v7, v7, v5") && flat.contains("add-float v9, v9, v5"),
+            "the source bounds' left edge is not added to the band edges",
+        )
         assertTrue(flat.contains("invoke-virtual {v1, v0}, Landroid/graphics/drawable/Drawable;->draw(Landroid/graphics/Canvas;)V"), "the source replay is gone")
         // A flat background can arrive through the track pass; it must keep its own draw and
         // stay on the NATIVE-only colour rule (drawRects' track branch).
