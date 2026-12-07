@@ -3627,8 +3627,8 @@ private fun seekbarSectionsSmali(): String = """
         invoke-virtual {v1, v2}, Landroid/view/ViewGroup;->getChildAt(I)Landroid/view/View;
         move-result-object v4
         if-eqz v4, :next
-        # The bar itself is never its own sibling.
-        if-ne v4, p0, :next
+        # The bar itself is never its own sibling: skip only the bar, not the others.
+        if-eq v4, p0, :next
         instance-of v0, v4, Landroid/widget/ProgressBar;
         if-eqz v0, :next
         check-cast v4, Landroid/widget/ProgressBar;

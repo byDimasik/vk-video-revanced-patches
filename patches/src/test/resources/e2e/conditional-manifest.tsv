@@ -17,7 +17,7 @@ Lapp/revanced/extension/sponsorskip/SeekbarSections;#apply(Landroid/view/View;La
 Lapp/revanced/extension/sponsorskip/SeekbarSections;#invalidate()V	if-eqz,if-eqz
 Lapp/revanced/extension/sponsorskip/SeekbarSections;#rebind(Landroid/view/View;)V	if-eqz,if-nez,if-eqz,if-eqz
 Lapp/revanced/extension/sponsorskip/SeekbarSections;#resume(Landroid/view/View;)V	if-nez,if-eqz,if-eqz
-Lapp/revanced/extension/sponsorskip/SeekbarSections;#siblingBar(Landroid/view/View;)Landroid/widget/ProgressBar;	if-eqz,if-nez,if-eqz,if-eqz,if-ge,if-eqz,if-ne,if-eqz,if-eqz
+Lapp/revanced/extension/sponsorskip/SeekbarSections;#siblingBar(Landroid/view/View;)Landroid/widget/ProgressBar;	if-eqz,if-nez,if-eqz,if-eqz,if-ge,if-eqz,if-eq,if-eqz,if-eqz
 Lapp/revanced/extension/sponsorskip/SeekbarSections;#watch(Landroid/view/View;)V	if-eqz,if-ne,if-eqz,if-eqz,if-eqz,if-nez
 Lapp/revanced/extension/sponsorskip/SegmentOrder;#compare(Ljava/lang/Object;Ljava/lang/Object;)I	if-ltz,if-gtz
 Lapp/revanced/extension/sponsorskip/SkipButton$Layout;#watch(Lapp/revanced/extension/sponsorskip/SkipEngine$State;Landroid/view/View;Landroid/view/View;Landroid/view/View;)V	if-eqz,if-nez,if-eq,if-eqz,if-eqz,if-eq,if-eqz,if-eqz,if-eq,if-eqz,if-eqz

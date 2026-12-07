@@ -390,8 +390,15 @@ class E2eStructuralInvariantsTest {
         // Resolution walks the parent, never answers with the bar itself, and needs a drawable.
         assertTrue(sibling.contains("getParent()Landroid/view/ViewParent;"), "the parent is not walked")
         assertTrue(sibling.contains("ViewGroup;->getChildAt(I)Landroid/view/View;"), "the children are not scanned")
-        assertTrue(sibling.contains("if-ne v4, p0, :next"), "the bar can be returned as its own sibling")
+        assertTrue(sibling.contains("if-eq v4, p0, :next"), "the bar is skipped only by inequality, so every sibling is skipped too")
         assertTrue(sibling.contains("getProgressDrawable()Landroid/graphics/drawable/Drawable;"), "the sibling is not checked for a drawable")
+        // Evaluated, not just shape-matched: only the bar itself may be skipped, or a usable
+        // sibling is skipped too and the call answers null for the exact case it exists for.
+        val self = Regex("""if-(eq|ne) v4, p0, :next""").find(sibling)
+        assertNotNull(self, "the self-skip branch is gone")
+        fun skips(childIsBar: Boolean) = if (self!!.groupValues[1] == "eq") childIsBar else !childIsBar
+        assertTrue(skips(true), "the bar itself is not skipped")
+        assertFalse(skips(false), "a sibling is skipped as well")
         assertTrue(sibling.contains("if-eqz v5, :next"), "a drawable-less sibling ends the scan")
     }
 
