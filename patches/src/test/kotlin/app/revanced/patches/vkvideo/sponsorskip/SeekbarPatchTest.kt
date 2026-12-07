@@ -84,26 +84,39 @@ class SeekbarPatchTest {
         // A flat drawable is wrapped instead of being dropped, so the installer is reached
         // through :flat now and only the created list itself returns early (#118).
         assertTrue(gate.contains("setProgressDrawable(Landroid/graphics/drawable/Drawable;)V"), "a flat drawable is not installed")
-        assertTrue(gate.contains("Landroid/graphics/drawable/LayerDrawable;-><init>([Landroid/graphics/drawable/Drawable;)V"), "no wrapper list is built")
-        assertTrue(gate.contains("const v0, 0x102000d"), "the synthetic layer carries no progress id")
-        assertFalse(gate.contains("return-void"), "the flat path still bails instead of installing")
+        assertTrue(gate.contains("new-instance v9, $PLAYED_SECTIONS_CLASS") && gate.contains("ProgressBar;->setProgressDrawable(Landroid/graphics/drawable/Drawable;)V"), "the flat wrapper is not built and installed")
+        assertTrue(gate.contains("new-instance v9, $PLAYED_SECTIONS_CLASS"), "the flat wrapper is not built")
+        assertTrue(gate.contains(":have") && gate.contains("goto :flat"), "a null drawable is not passed to the flat path")
         assertFalse(apply.contains("$SKIP_ENGINE_CLASS->active()"), "apply still bails on a missing state")
     }
 
     @Test
-    fun `a flat drawable is wrapped into our own layer list instead of bailing`() {
+    fun `a flat drawable is wrapped and installed instead of bailing`() {
         // Android 17: the page bar's progress drawable is a plain ColorDrawable
-        // (@android:color/transparent). The app never swaps a layer in, so apply has to build
-        // the container itself or the bands never install (#118).
+        // (@android:color/transparent). The app never swaps a layer in, so apply has to
+        // install the wrapper itself or the bands never appear (#118).
         val apply = sources[SEEK_SECTIONS_CLASS]!!.substringAfter(".method public static apply")
         val flat = apply.substringAfter("\n    :flat\n")
-        assertTrue(flat.contains("new-instance v2, Landroid/graphics/drawable/LayerDrawable;"), "no wrapper is allocated")
-        assertTrue(flat.contains("aput-object p1, v0, v3"), "the flat drawable is not put into the wrapper")
-        assertTrue(flat.contains("Landroid/graphics/drawable/LayerDrawable;->setId(II)V"), "the wrapper layer gets no id")
+        assertTrue(flat.contains("instance-of v0, p1, $PLAYED_SECTIONS_CLASS"), "an already installed wrapper is not recognised")
+        assertTrue(flat.contains("if-eqz v0, :flat_new"), "an installed wrapper still rebuilds a new one")
+        assertTrue(flat.contains("invalidateSelf()V"), "an installed wrapper is not repainted")
+        assertTrue(flat.contains("new-instance v9, $PLAYED_SECTIONS_CLASS"), "no wrapper is allocated")
         assertTrue(flat.contains("findBar(Landroid/view/View;I)Landroid/widget/ProgressBar;"), "the bar is not resolved")
-        assertTrue(flat.contains("move-object p1, v2"), "the wrapper does not replace the drawable under inspection")
-        // The track pass targets a separate background layer that a one-layer list lacks.
-        assertTrue(apply.contains("if-nez v10, :no_track"), "the flat install still runs the track pass")
+        assertTrue(flat.contains("setProgressDrawable(Landroid/graphics/drawable/Drawable;)V"), "the wrapper is not installed")
+        assertTrue(flat.contains("if-eqz v8, :flat_log"), "the install is not guarded against a missing bar")
+        assertFalse(flat.substringBefore("\n    :family\n").contains("LayerDrawable;-><init>"), "the flat path still builds a layer container")
+    }
+
+    @Test
+    fun `flat bands take the track line thickness, not half the host bar height`() {
+        val drawable = sources[PLAYED_SECTIONS_CLASS]!!
+        val flat = drawable.substringAfter(".method private drawFlat")
+        assertTrue(flat.contains("const-string v6, \"g\""), "the track line height is not read")
+        assertTrue(flat.contains("Field;->getFloat(Ljava/lang/Object;)F"), "the line height is read with the wrong accessor")
+        assertTrue(flat.contains(".catch Ljava/lang/Throwable; {:try_g .. :try_g_end} :g_fail"), "the reflection is not contained")
+        val reflect = flat.indexOf("const-string v6, \"g\"")
+        assertTrue(reflect > flat.indexOf("->thick:F"), "the reflected height is written before its fallback exists")
+        assertTrue(flat.contains("iput v9, v15, $PLAYED_SECTIONS_CLASS->thick:F"), "the reflected height is not applied")
     }
 
     @Test

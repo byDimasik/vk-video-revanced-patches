@@ -311,12 +311,14 @@ class E2eStructuralInvariantsTest {
             "a non-layer drawable no longer reaches the flat wrapper",
         )
         val flat = apply.substringAfter("\n    :flat\n")
+        // The flat path installs the wrapper itself: no layer container to walk.
+        assertTrue(flat.contains("instance-of v0, p1, ${smali(PLAYED_SECTIONS_CLASS)}"), "an installed wrapper is not recognised")
+        assertTrue(flat.contains("if-eqz v0, :flat_new"), "an installed wrapper still rebuilds")
+        assertTrue(flat.contains("invalidateSelf()V"), "an installed wrapper is not repainted")
+        assertTrue(flat.contains("new-instance v9, ${smali(PLAYED_SECTIONS_CLASS)}"), "no wrapper is allocated")
         val bar = flat.indexOf("findBar(Landroid/view/View;I)Landroid/widget/ProgressBar;")
         val install = flat.indexOf("ProgressBar;->setProgressDrawable")
-        assertTrue(bar in 1 until install, "the flat list is not installed on the resolved bar")
-        assertTrue(flat.contains("Landroid/graphics/drawable/LayerDrawable;-><init>([Landroid/graphics/drawable/Drawable;)V"), "no wrapper list is built")
-        assertTrue(flat.contains("LayerDrawable;->setId(II)V"), "the synthetic layer gets no id")
-        assertTrue(flat.contains("move-object p1, v2"), "the wrapper does not replace the inspected drawable")
+        assertTrue(bar in 1 until install, "the flat wrapper is not installed on the resolved bar")
         // One synthetic layer has no separate background: the track pass would double-paint.
         assertTrue(apply.contains("if-nez v10, :no_track"), "the flat install still runs the track pass")
         // #116: the wrap/install runs inside an app layout callback, so it must be contained.
@@ -388,6 +390,27 @@ class E2eStructuralInvariantsTest {
                 .containsMatchIn(flat),
             "a flat track wrapper no longer skips non-native bands",
         )
+    }
+
+    @Test
+    fun `flat bands take the thickness of the track line, not of the host bar`() {
+        val flat = method(PLAYED_SECTIONS_CLASS, ".method private drawFlat", "drawFlat()")
+        val thick = flat.indexOf("->thick:F")
+        val reflect = flat.indexOf("const-string v6, \"g\"")
+        // The progress layer keeps its drawn line height in `g` and paints half of it either
+        // side of the bounds centre; on the 24 dp thumb bar the bounds alone give a 12 dp band.
+        assertTrue(reflect > thick, "the band thickness is not taken from the track line field")
+        assertTrue(
+            flat.contains("getDeclaredField(Ljava/lang/String;)Ljava/lang/reflect/Field;") &&
+                flat.contains("Field;->getFloat(Ljava/lang/Object;)F"),
+            "the line height is not reflected",
+        )
+        // Half the bounds is the fallback for a source without the field: it must stay, and the
+        // reflection must be contained so a foreign field cannot break the draw.
+        assertTrue(flat.contains("Rect;->height()I"), "the bounds fallback is gone")
+        assertTrue(flat.contains(".catch Ljava/lang/Throwable; {:try_g .. :try_g_end} :g_fail"), "the reflection is not contained")
+        // A line can be drawn thicker than its 2 dp bounds; a wildly different `g` must not win.
+        assertTrue(flat.contains("const v7, 0x40400000"), "the ceiling on the reflected height is missing")
     }
 
     @Test
