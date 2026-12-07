@@ -327,6 +327,24 @@ class E2eStructuralInvariantsTest {
     }
 
     @Test
+    fun `a state that exists but cannot draw clears the previous cache`() {
+        val draw = method(PLAYED_SECTIONS_CLASS, ".method public draw", "draw()")
+        // No state at all is the STOP recovery path: the cache must survive it.
+        assertTrue(draw.contains("if-eqz v2, :cached"), "the missing-state STOP recovery no longer keeps the cache")
+        // A state that exists but carries nothing to draw belongs to a video switch.
+        assertTrue(draw.contains("if-eqz v5, :stale"), "a state without a controller keeps the old bands")
+        assertTrue(draw.contains("if-lez v10, :stale"), "a zero-duration state keeps the old bands")
+        assertTrue(draw.contains("if-eqz v10, :stale"), "an empty segment list keeps the old bands")
+        val stale = draw.substringAfter("        :stale\n")
+        assertTrue(stale.contains("->segments:"), "the stale branch does not drop the cached segments")
+        assertTrue(stale.contains("->duration:"), "the stale branch does not drop the cached duration")
+        assertTrue(
+            draw.indexOf("if-eqz v5, :stale") < draw.indexOf(":stale"),
+            "the stale label is not reachable from the availability checks",
+        )
+    }
+
+    @Test
     fun `a flat source draws the bands from the engine segments`() {
         val draw = method(PLAYED_SECTIONS_CLASS, ".method public draw", "draw()")
         assertTrue(

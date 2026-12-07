@@ -2884,18 +2884,21 @@ private fun playedSectionsSmali(): String = """
         # the bands never come back for a bar the app re-made after a STOP (#89).
         invoke-static {}, $SKIP_ENGINE_CLASS;->active()$SKIP_STATE_CLASS;
         move-result-object v2
+        # No state at all is the STOP recovery path and keeps the cache; a state that exists
+        # but carries nothing to draw belongs to a video switch, so the previous video's
+        # bands must be cleared instead of repainting over the new video's intervals.
         if-eqz v2, :cached
         iget-object v5, v2, $SKIP_STATE_CLASS;->controller:Lp73/a;
-        if-eqz v5, :cached
+        if-eqz v5, :stale
         invoke-interface {v5}, Lp73/a;->getDuration()J
         move-result-wide v6
         const-wide/16 v8, 0x0
         cmp-long v10, v6, v8
-        if-lez v10, :cached
+        if-lez v10, :stale
         iget-object v5, v2, $SKIP_STATE_CLASS;->segments:$SEGMENT_ARRAY
-        if-eqz v5, :cached
+        if-eqz v5, :stale
         array-length v10, v5
-        if-eqz v10, :cached
+        if-eqz v10, :stale
         iput-object v5, p0, $PLAYED_SECTIONS_CLASS;->segments:$SEGMENT_ARRAY
         iput-wide v6, p0, $PLAYED_SECTIONS_CLASS;->duration:J
         goto :cached

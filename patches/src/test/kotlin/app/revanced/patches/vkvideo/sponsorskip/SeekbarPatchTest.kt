@@ -51,8 +51,12 @@ class SeekbarPatchTest {
         assertTrue(apply.contains("\n    :create\n"), "the inner drawable is not wrapped")
         assertTrue(apply.contains("LayerDrawable;-><init>([Landroid/graphics/drawable/Drawable;)V"), "the no-clip fallback adds no layer")
         assertFalse(apply.contains("addLayer(Landroid/graphics/drawable/Drawable;)V"), "addLayer is hidden framework API (Samsung NoSuchMethodError)")
-        assertTrue(apply.contains("setProgressDrawable(Landroid/graphics/drawable/Drawable;)V"), "the rebuilt container is not re-installed on the bar")
         val add = apply.substringAfter("\n    :add\n")
+        // Bound to the rebuild block: the earlier :flat install must not satisfy this.
+        assertTrue(
+            add.substringBefore("\n    :reuse").contains("ProgressBar;->setProgressDrawable(Landroid/graphics/drawable/Drawable;)V"),
+            "the rebuilt container is not re-installed on the bar",
+        )
         assertTrue(add.contains("if-ltz v5, :add_new"), "the fallback re-adds on every call")
         assertTrue(add.contains("instance-of v7, v6, $PLAYED_SECTIONS_CLASS"), "the last layer is not checked for an existing wrapper")
         assertTrue(add.contains("move-object v9, v6"), "an existing wrapper is not reused")
