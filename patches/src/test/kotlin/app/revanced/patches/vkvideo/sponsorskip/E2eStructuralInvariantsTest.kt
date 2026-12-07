@@ -435,10 +435,14 @@ class E2eStructuralInvariantsTest {
         val apply = method(SEEK_SECTIONS_CLASS, ".method public static apply", "apply()")
         val flat = beforeLabel(afterLabel(apply, "flat"), "family")
         // The reuse check must come AFTER the sibling reassignment: otherwise a rebind of a
-        // drawable-less bar wraps the sibling's own (already wrapped) drawable again.
-        val siblingCall = flat.indexOf("siblingBar(Landroid/view/View;)Landroid/widget/ProgressBar;")
+        // drawable-less bar wraps the sibling's own (already wrapped) drawable again. Bind
+        // it to the p1 reassignment itself, not just the resolver call: the check could sit
+        // between siblingBar() and the move-result and still wrap the stale null.
+        val take = flat.indexOf("getProgressDrawable()Landroid/graphics/drawable/Drawable;")
+        val reassign = flat.indexOf("move-result-object p1", take)
         val reuse = flat.indexOf("instance-of v0, p1, ${smali(PLAYED_SECTIONS_CLASS)}")
-        assertTrue(siblingCall in 1 until reuse, "the reuse check still runs before the sibling reassignment")
+        assertTrue(take in 1 until reassign, "the sibling drawable read has no p1 reassignment")
+        assertTrue(reassign in 1 until reuse, "the reuse check still runs before p1 is the sibling drawable")
         val reuseBlock = beforeLabel(flat, "flat_new")
         assertTrue(reuseBlock.contains("invalidateSelf()V"), "the reused wrapper is not repainted")
         assertTrue(reuseBlock.contains("return-void"), "the reuse path still falls through to a fresh wrap")
