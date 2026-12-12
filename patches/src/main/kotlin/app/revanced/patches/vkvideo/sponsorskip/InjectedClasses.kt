@@ -3898,10 +3898,12 @@ private fun seekbarSectionsSmali(): String = """
 
         invoke-virtual {p0}, Landroid/widget/ProgressBar;->getProgressDrawable()Landroid/graphics/drawable/Drawable;
         move-result-object v0
-        # v0 == our wrapper: the app did not touch this bar this cycle.
+        # v0 == our wrapper: the app did not touch this bar this cycle. if-eqz: a null
+        # drawable (nonzero check fails) goes to the lookup; if-nez: a non-null, non-wrapper
+        # drawable (zero match) also goes there.
         if-eqz v0, :lookup
         instance-of v1, v0, $PLAYED_SECTIONS_CLASS;
-        if-eqz v1, :have
+        if-nez v1, :have
 
         :lookup
         # The app replaced the bar's drawable: take the surviving wrapper for this bar
@@ -3924,7 +3926,7 @@ private fun seekbarSectionsSmali(): String = """
         # constructor may run.
         if-eqz p1, :ret
         instance-of v1, p1, $PLAYED_SECTIONS_CLASS;
-        if-eqz v1, :ret
+        if-nez v1, :ret
         new-instance v2, $PLAYED_SECTIONS_CLASS;
         const/16 v0, 0xff
         const/16 v1, 0xff

@@ -381,10 +381,12 @@ class E2eStructuralInvariantsTest {
     @Test
     fun `the attach helper guards the reuse leg with the right polarity`() {
         val attach = method(SEEK_SECTIONS_CLASS, ".method private static attach", "attach()")
-        // `if-eqz v1, :have` must continue on the *is wrapper* answer; inverting it would
+        // `if-nez v1, :have` must branch on the *is wrapper* answer; inverting it would
         // look the surviving wrapper up in the cache / construct a new one — the churn.
-        assertTrue(Regex("""instance-of v\d+, v0, \Q${smali(PLAYED_SECTIONS_CLASS)}\E\s+if-eqz v\d+, :have""").containsMatchIn(attach), "the installed-wrapper check is inverted")
+        assertTrue(Regex("""instance-of v\d+, v0, \Q${smali(PLAYED_SECTIONS_CLASS)}\E\s+if-nez v\d+, :have""").containsMatchIn(attach), "the installed-wrapper check is inverted")
         val reuse = attach.substringAfter(":lookup").substringBefore("new-instance")
+        val fresh = attach.substringAfter(":fresh").substringBefore("new-instance")
+        assertTrue(Regex("""instance-of v\d+, p1, \Q${smali(PLAYED_SECTIONS_CLASS)}\E\s+if-nez v\d+, :ret""").containsMatchIn(fresh), "an already-wrapped source is still wrapped again")
         assertTrue(reuse.contains(smali("$PLAYED_SECTIONS_CLASS;->setSource(Landroid/graphics/drawable/Drawable;)V")), "the reuse leg does not swap the source")
         // A re-install of the same instance is required (the app replaced it); the
         // constructor is what must stay out of this leg.
