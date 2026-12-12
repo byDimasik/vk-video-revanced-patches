@@ -780,4 +780,46 @@ class E2eStructuralInvariantsTest {
         )
         assertTrue(onSeek.indexOf("->rearm(", armAt) > armAt, "the gate is armed after the re-arm")
     }
+
+    @Test
+    fun `the redesign boundary family is bound by class and drawn by drawSpans`() {
+        // #122 device CCE: is7/e has no interval objects. The binder must branch on the
+        // class (if-eqz on the is7/e answer enters the q bind) and draw must route the
+        // boundary mode to drawSpans, never into the object walk.
+        val bind = method(PLAYED_SECTIONS_CLASS, ".method private bind", "bind()")
+        assertTrue(
+            Regex("""instance-of v\d+, p1, Lis7/e;\s+if-eqz v\d+, :bound""").containsMatchIn(bind),
+            "the boundary family branch is inverted",
+        )
+        val bound = bind.substringAfter("\n        :bound\n").substringBefore(":try_end")
+        assertTrue(bound.contains("const-string v2, \"q\""), "the boundary list field is not bound")
+        assertTrue(bound.contains(smali("$PLAYED_SECTIONS_CLASS;->boundary:Z")), "the boundary mode is not recorded")
+        val draw = method(PLAYED_SECTIONS_CLASS, ".method public draw", "draw()")
+        val dispatch = draw.substringAfter(smali("$PLAYED_SECTIONS_CLASS;->boundary:Z")).substringBefore(":source")
+        assertTrue(Regex("""if-eqz v\d+, :spans""").containsMatchIn(dispatch), "the boundary dispatch is inverted")
+        assertTrue(dispatch.contains(smali("$PLAYED_SECTIONS_CLASS;->drawSpans()V")), "the boundary mode misses drawSpans")
+    }
+
+    @Test
+    fun `draw containment covers the body and replays the source`() {
+        val draw = method(PLAYED_SECTIONS_CLASS, ".method public draw", "draw()")
+        val body = draw.indexOf(":try_body")
+        val bodyEnd = draw.indexOf(":try_body_end")
+        val cast = draw.indexOf("Ljava/util/List;")
+        assertTrue(body in 0 until cast && cast < bodyEnd, "the body try block does not cover the interval cast")
+        assertTrue(
+            draw.contains(".catch Ljava/lang/Throwable; {:try_body .. :try_body_end} :draw_fail"),
+            "draw has no Throwable containment",
+        )
+        val handler = draw.substringAfter("\n        :draw_fail\n").substringBefore(".catch")
+        assertTrue(handler.contains("Landroid/graphics/drawable/Drawable;->draw(Landroid/graphics/Canvas;)V"), "the handler does not replay the source")
+    }
+
+    @Test
+    fun `drawSpans pairs consecutive boundary entries`() {
+        val spans = method(PLAYED_SECTIONS_CLASS, ".method private drawSpans", "drawSpans()")
+        assertTrue(spans.contains("check-cast v3, Ljava/lang/Number;"), "boundary items are not Numbers")
+        assertTrue(spans.contains("add-int/lit8 v3, v1, 0x1"), "the reader does not index the pair end")
+        assertTrue(Regex("""if-ge v1, v3, :done""").containsMatchIn(spans), "the loop bound is not size-1")
+    }
 }

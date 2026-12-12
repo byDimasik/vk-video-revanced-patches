@@ -149,7 +149,7 @@ internal val requiredMethods = mapOf(
     SKIP_BUTTON_CLASS to listOf("show:2", "hide:1", "dp:2", "minWidth:2", "place:1", "textColor:0", "anchorOf:1", "follow:1", "onPage:1", "owns:1", "indexAt:1", "dbg:4"),
     SKIP_CLICK_CLASS to listOf("<init>:2", "onClick:1"),
     SKIP_LAYOUT_CLASS to listOf("<init>:1", "onLayoutChange:9", "watch:4"),
-    PLAYED_SECTIONS_CLASS to listOf("<init>:4", "draw:1", "num:2", "setAlpha:1", "setColorFilter:1", "getOpacity:0", "onBoundsChange:1", "setSource:1", "bind:1"),
+    PLAYED_SECTIONS_CLASS to listOf("<init>:4", "draw:1", "drawSpans:0", "num:2", "setAlpha:1", "setColorFilter:1", "getOpacity:0", "onBoundsChange:1", "setSource:1", "bind:1"),
     SEEK_SECTIONS_CLASS to listOf("apply:2", "invalidate:0", "relayout:9", "resume:1", "rebind:1", "siblingBar:1", "barOwning:2", "attach:2", "wrapped:1"),
     SEEK_RELAYOUT_CLASS to listOf("<init>:0", "onLayoutChange:9"),
 )
@@ -165,7 +165,7 @@ internal val requiredFields = mapOf(
         "lastToastMs", "lastPosMs", "settleEndMs", "settleTicks", "stallTicks", "frozen",
         "lastChangeMs", "emptyUntil", "deadTicks", "chipTicks", "detached", "seenPos", "video",
     ),
-    PLAYED_SECTIONS_CLASS to listOf("strength", "track", "fractionEnd"),
+    PLAYED_SECTIONS_CLASS to listOf("strength", "track", "fractionEnd", "boundary"),
 )
 
 private fun categorySmali(): String = """
@@ -2720,6 +2720,9 @@ private fun playedSectionsSmali(): String = """
     # framework ColorDrawable, see SeekbarSections.apply): the bands are then drawn straight
     # from the engine segments instead of an app list (#118).
     .field private flat:Z
+    # The redesign line source (is7/e) carries boundary lists of Floats, not interval
+    # objects: drawSpans paints the spans between consecutive boundaries (#122).
+    .field private boundary:Z
     # Diagnostics for the colour mapping; flip to 0x1 for a gate build, 0x0 to ship quiet.
 .field private static DEBUG:Z = false
 
@@ -2767,6 +2770,7 @@ private fun playedSectionsSmali(): String = """
         const/4 v0, 0x0
         iput-boolean v0, p0, $PLAYED_SECTIONS_CLASS;->broken:Z
         iput-boolean v0, p0, $PLAYED_SECTIONS_CLASS;->flat:Z
+        iput-boolean v0, p0, $PLAYED_SECTIONS_CLASS;->boundary:Z
         instance-of v0, p1, Lis7/b;
         iput-boolean v0, p0, $PLAYED_SECTIONS_CLASS;->round:Z
         # A null source (the app has not set a drawable yet) has no fields to reflect.
@@ -2807,6 +2811,13 @@ private fun playedSectionsSmali(): String = """
         return-void
 
         :rect
+        # The redesign line drawable (is7/e, IntervalProgressDrawable) has no interval
+        # objects: its `b` is an I colour and the boundaries live in the Float lists
+        # `p`/`q` (baksmali 2.0: is7/e.smali fields b:I, g:F, p/q:ArrayList, draw() reads
+        # consecutive pairs; seek/c.H3 seeds q with 0, the sorted episode boundaries and 1).
+        # A single hard-coded field name is therefore wrong for this family.
+        instance-of v0, p1, Lis7/e;
+        if-eqz v0, :bound
         const-string v2, "b"
         invoke-static {v1, v2}, $PLAYED_SECTIONS_CLASS;->field(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;
         move-result-object v2
@@ -2824,6 +2835,21 @@ private fun playedSectionsSmali(): String = """
         invoke-static {v1, v2}, $PLAYED_SECTIONS_CLASS;->field(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;
         move-result-object v2
         iput-object v2, p0, $PLAYED_SECTIONS_CLASS;->end:Ljava/lang/reflect/Field;
+        return-void
+
+        :bound
+        # `q` is the app's full boundary list (p is the played-prefix clip), `g` the line
+        # thickness the flat path already reads. Items are Floats -> drawSpans.
+        const-string v2, "q"
+        invoke-static {v1, v2}, $PLAYED_SECTIONS_CLASS;->field(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;
+        move-result-object v2
+        iput-object v2, p0, $PLAYED_SECTIONS_CLASS;->list:Ljava/lang/reflect/Field;
+        const-string v2, "g"
+        invoke-static {v1, v2}, $PLAYED_SECTIONS_CLASS;->field(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;
+        move-result-object v2
+        iput-object v2, p0, $PLAYED_SECTIONS_CLASS;->thin:Ljava/lang/reflect/Field;
+        const/4 v0, 0x1
+        iput-boolean v0, p0, $PLAYED_SECTIONS_CLASS;->boundary:Z
         :try_end
         return-void
 
@@ -2942,6 +2968,9 @@ private fun playedSectionsSmali(): String = """
         .registers 14
         .param p1, "canvas"
 
+        # Containment (#120/#122): the interval cast and the field reads happen HERE, not in
+        # apply, so the whole body is covered. Any fault degrades to a plain source replay.
+        :try_body
         iput-object p1, p0, $PLAYED_SECTIONS_CLASS;->target:Landroid/graphics/Canvas;
         iget-object v3, p0, $PLAYED_SECTIONS_CLASS;->source:Landroid/graphics/drawable/Drawable;
         if-eqz v3, :return
@@ -3065,16 +3094,41 @@ private fun playedSectionsSmali(): String = """
         return-void
 
         :rect
+        iget-boolean v11, p0, $PLAYED_SECTIONS_CLASS;->boundary:Z
+        if-eqz v11, :spans
         invoke-direct {p0}, $PLAYED_SECTIONS_CLASS;->drawRects()V
+        return-void
+
+        :spans
+        invoke-direct {p0}, $PLAYED_SECTIONS_CLASS;->drawSpans()V
         return-void
 
         :source
         invoke-virtual {v3, p1}, Landroid/graphics/drawable/Drawable;->draw(Landroid/graphics/Canvas;)V
 
+        :try_body_end
         :return
         return-void
 
+        :draw_fail
+        move-exception v0
+        const-string v1, "draw-fail"
+        invoke-static {v1}, $SKIP_ENGINE_CLASS;->log(Ljava/lang/String;)V
+        invoke-virtual {v0}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
+        move-result-object v0
+        invoke-virtual {v0}, Ljava/lang/Class;->getName()Ljava/lang/String;
+        move-result-object v0
+        invoke-static {v0}, $SKIP_ENGINE_CLASS;->log(Ljava/lang/String;)V
+        # Degrade to the uncoloured bar: replay the source and nothing else.
+        iget-object v3, p0, $PLAYED_SECTIONS_CLASS;->source:Landroid/graphics/drawable/Drawable;
+        if-eqz v3, :fail_ret
+        invoke-virtual {v3, p1}, Landroid/graphics/drawable/Drawable;->draw(Landroid/graphics/Canvas;)V
+
+        :fail_ret
+        return-void
+
         .catch Ljava/lang/Throwable; {:try_flat .. :try_flat_end} :flat_fail
+        .catch Ljava/lang/Throwable; {:try_body .. :try_body_end} :draw_fail
     .end method
 
     .method private drawRounds()V
@@ -3239,6 +3293,84 @@ private fun playedSectionsSmali(): String = """
         return-void
 
         .catch Ljava/lang/Exception; {:try_read .. :try_end_read} :read_fail
+    .end method
+
+    # Boundary-list source (is7/e, IntervalProgressDrawable): the app keeps the interval
+    # boundaries as a Float list `q` that it seeds with 0, fills with the sorted section
+    # boundaries and terminates with 1, and its own draw() paints the span between every
+    # consecutive pair. The bands are those same spans, coloured by engine overlap. The
+    # values are already bar-normalised fractions, so no width division is needed (#122).
+    .method private drawSpans()V
+        .registers 17
+
+        move-object/from16 v15, p0
+        iget-object v0, v15, $PLAYED_SECTIONS_CLASS;->intervals:Ljava/util/List;
+        if-eqz v0, :done
+        invoke-interface {v0}, Ljava/util/List;->size()I
+        move-result v2
+        const/4 v3, 0x2
+        if-ge v2, v3, :done
+        iget-object v4, v15, $PLAYED_SECTIONS_CLASS;->target:Landroid/graphics/Canvas;
+        iget-object v9, v15, $PLAYED_SECTIONS_CLASS;->paint:Landroid/graphics/Paint;
+        iget v13, v15, $PLAYED_SECTIONS_CLASS;->thick:F
+        const/high16 v12, 0x40000000
+        div-float v12, v13, v12
+        iget v13, v15, $PLAYED_SECTIONS_CLASS;->center:F
+        sub-float v6, v13, v12
+        add-float v8, v13, v12
+        const/4 v1, 0x0
+        :try_read
+
+        :loop
+        add-int/lit8 v3, v2, -0x1
+        if-ge v1, v3, :done
+        invoke-interface {v0, v1}, Ljava/util/List;->get(I)Ljava/lang/Object;
+        move-result-object v3
+        check-cast v3, Ljava/lang/Number;
+        invoke-virtual {v3}, Ljava/lang/Number;->floatValue()F
+        move-result v5
+        iput v5, v15, $PLAYED_SECTIONS_CLASS;->fraction:F
+        add-int/lit8 v3, v1, 0x1
+        invoke-interface {v0, v3}, Ljava/util/List;->get(I)Ljava/lang/Object;
+        move-result-object v3
+        check-cast v3, Ljava/lang/Number;
+        invoke-virtual {v3}, Ljava/lang/Number;->floatValue()F
+        move-result v7
+        iput v7, v15, $PLAYED_SECTIONS_CLASS;->fractionEnd:F
+        # Fractions to pixels: the list is ordered by the app already.
+        iget v13, v15, $PLAYED_SECTIONS_CLASS;->width:I
+        int-to-float v13, v13
+        mul-float v5, v5, v13
+        mul-float v7, v7, v13
+        invoke-direct/range {v15 .. v15}, $PLAYED_SECTIONS_CLASS;->colour()I
+        move-result v12
+        iget-boolean v14, v15, $PLAYED_SECTIONS_CLASS;->track:Z
+        if-eqz v14, :paint
+        sget v14, $PLAYED_SECTIONS_CLASS;->NATIVE:I
+        if-ne v12, v14, :paint
+        goto :step
+
+        :paint
+        move v10, v12
+        invoke-virtual {v9, v10}, Landroid/graphics/Paint;->setColor(I)V
+        iget v10, v15, $PLAYED_SECTIONS_CLASS;->effective:I
+        invoke-virtual {v9, v10}, Landroid/graphics/Paint;->setAlpha(I)V
+        invoke-virtual/range {v4 .. v9}, Landroid/graphics/Canvas;->drawRect(FFFFLandroid/graphics/Paint;)V
+
+        :step
+        add-int/lit8 v1, v1, 0x1
+        goto :loop
+
+        :try_end
+        :done
+        return-void
+
+        :read_fail
+        const/4 v0, 0x1
+        iput-boolean v0, v15, $PLAYED_SECTIONS_CLASS;->broken:Z
+        return-void
+
+        .catch Ljava/lang/Exception; {:try_read .. :try_end} :read_fail
     .end method
 
     # Flat source: no interval list exists to reflect, so the bands are the engine segments

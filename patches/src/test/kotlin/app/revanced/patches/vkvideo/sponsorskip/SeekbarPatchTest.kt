@@ -797,4 +797,83 @@ class SeekbarPatchTest {
         assertTrue(bind.contains("instance-of v0, p1, Lis7/b;"), "the binder does not classify the round family")
         assertTrue(bind.contains(":flat"), "the binder does not degrade to the flat draw")
     }
+
+    @Test
+    fun `the binder classifies the redesign boundary drawable and binds its boundary list`() {
+        // The device CCE (#122): is7/e has no interval objects — its `b` is an I colour and
+        // the boundaries live in the p/q Float lists, so the non-round `b` bind alone throws
+        // ClassCastException on the first draw of the redesign line.
+        val drawable = sources[PLAYED_SECTIONS_CLASS]!!
+        val bind = drawable.substringAfter(".method private bind").substringBefore(".end method")
+        assertTrue(bind.contains("instance-of v0, p1, Lis7/e;"), "the binder does not recognise the boundary family")
+        val bound = bind.substringAfter("\n        :bound\n").substringBefore(":try_end")
+        assertTrue(
+            bound.contains("const-string v2, \"q\"") &&
+                bound.indexOf("const-string v2, \"q\"") < bound.indexOf(smali("$PLAYED_SECTIONS_CLASS;->list:Ljava/lang/reflect/Field;")),
+            "the boundary family does not bind its interval list (q)",
+        )
+        assertTrue(
+            bound.contains("const-string v2, \"g\"") &&
+                bound.indexOf("const-string v2, \"g\"") < bound.indexOf(smali("$PLAYED_SECTIONS_CLASS;->thin:Ljava/lang/reflect/Field;")),
+            "the boundary family does not bind its line thickness (g)",
+        )
+        assertTrue(bound.contains(smali("$PLAYED_SECTIONS_CLASS;->boundary:Z")), "the boundary mode is not recorded")
+        // The class check must guard the branch: `if-eqz` on the is7/e answer enters :bound,
+        // and only a non-boundary source falls through to the classic object binds.
+        assertTrue(
+            Regex("""instance-of v\d+, p1, Lis7/e;\s+if-eqz v\d+, :bound""").containsMatchIn(bind),
+            "the boundary branch is inverted",
+        )
+        val classic = bind.substringAfter(smali("instance-of v0, p1, Lis7/e;")).substringAfter(":bound")
+        assertTrue(classic.contains("const-string v2, \"b\""), "the classic family lost its object-list bind")
+        assertTrue(requiredMethods.getValue(PLAYED_SECTIONS_CLASS).contains("drawSpans:0"), "drawSpans is not in the method contract")
+        assertTrue(requiredFields.getValue(PLAYED_SECTIONS_CLASS).contains("boundary"), "the boundary flag is not in the field contract")
+    }
+
+    @Test
+    fun `boundary sources dispatch to drawSpans instead of the object walk`() {
+        val drawable = sources[PLAYED_SECTIONS_CLASS]!!
+        val draw = drawable.substringAfter(".method public draw").substringBefore(".end method")
+        val spans = draw.substringAfter(":spans").substringBefore(":source")
+        assertTrue(
+            draw.contains(smali("$PLAYED_SECTIONS_CLASS;->boundary:Z")) &&
+                draw.indexOf(smali("$PLAYED_SECTIONS_CLASS;->boundary:Z")) < draw.indexOf(":spans"),
+            "the draw path does not check the boundary mode",
+        )
+        assertTrue(spans.contains(smali("$PLAYED_SECTIONS_CLASS;->drawSpans()V")), "the boundary mode does not reach drawSpans")
+        // Floats in a boundary list: the reader must widen through Number, never cast to a
+        // Pair/List item shape.
+        val reader = drawable.substringAfter(".method private drawSpans").substringBefore(".end method")
+        assertTrue(reader.contains("check-cast v3, Ljava/lang/Number;"), "boundary items are not read as Numbers")
+        assertTrue(reader.contains("floatValue()F"), "boundary items are not converted to floats")
+        assertTrue(
+            reader.indexOf("add-int/lit8 v3, v1, 0x1") > 0,
+            "the reader does not pair consecutive boundaries",
+        )
+        assertTrue(reader.contains(smali("$PLAYED_SECTIONS_CLASS;->fractionEnd:F")), "the span end is not stored for colour()")
+    }
+
+    @Test
+    fun `a fault anywhere in draw degrades to a source replay`() {
+        // apply's catch cannot see the draw callback: the containment must live in draw,
+        // cover the field cast, and replay the source instead of propagating (#122).
+        val drawable = sources[PLAYED_SECTIONS_CLASS]!!
+        val draw = drawable.substringAfter(".method public draw").substringBefore(".end method")
+        val body = draw.indexOf(":try_body")
+        val bodyEnd = draw.indexOf(":try_body_end")
+        val cast = draw.indexOf("Ljava/util/List;")
+        assertTrue(body > 0 && bodyEnd > body, "draw has no body try block")
+        assertTrue(body < cast && cast < bodyEnd, "the body try block does not cover the interval cast")
+        assertTrue(
+            draw.contains(".catch Ljava/lang/Throwable; {:try_body .. :try_body_end} :draw_fail"),
+            "draw has no Throwable containment",
+        )
+        val handler = draw.substringAfter("\n        :draw_fail\n").substringBefore(".catch")
+        assertTrue(handler.contains("\"draw-fail\""), "the draw failure is not logged")
+        assertTrue(
+            handler.contains(smali("$PLAYED_SECTIONS_CLASS;->source:Landroid/graphics/drawable/Drawable;")) &&
+                handler.contains("Landroid/graphics/drawable/Drawable;->draw(Landroid/graphics/Canvas;)V"),
+            "the handler does not replay the source",
+        )
+    }
 }
