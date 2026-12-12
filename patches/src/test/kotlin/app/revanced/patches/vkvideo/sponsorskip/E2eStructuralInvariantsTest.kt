@@ -318,7 +318,7 @@ class E2eStructuralInvariantsTest {
         // :family: swapping these two was the silent bail on the owner's device.
         assertTrue(
             Regex(
-                """instance-of v0, p1, Landroid/graphics/drawable/LayerDrawable;\s+if-nez v0, :flat""",
+                """(?s)instance-of v0, p1, Landroid/graphics/drawable/LayerDrawable;.*?if-eqz v0, :flat""",
             ).containsMatchIn(apply),
             "the layer gate no longer sends layers to the walk",
         )
@@ -409,7 +409,7 @@ class E2eStructuralInvariantsTest {
         )
         // The fallback call sits on the layer path, right before the owning-bar probe.
         assertTrue(
-            Regex("""if-nez v0, :flat\s+.*?attach\(Landroid/widget/ProgressBar;Landroid/graphics/drawable/Drawable;\)V""", RegexOption.DOT_MATCHES_ALL)
+            Regex("""if-eqz v0, :flat\s+.*?attach\(Landroid/widget/ProgressBar;Landroid/graphics/drawable/Drawable;\)V""", RegexOption.DOT_MATCHES_ALL)
                 .containsMatchIn(apply),
             "the layer path does not reach the attach helper through the resolver chain",
         )

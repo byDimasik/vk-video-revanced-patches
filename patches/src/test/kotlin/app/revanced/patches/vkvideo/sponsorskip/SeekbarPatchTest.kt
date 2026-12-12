@@ -31,7 +31,7 @@ class SeekbarPatchTest {
             "apply no longer accepts a plain LayerDrawable",
         )
         val gate = apply.substringBefore("\n    :family\n")
-        assertTrue(gate.contains("if-nez v0, :flat"), "the layer gate does not send a flat drawable into :flat")
+        assertTrue(gate.contains("if-eqz v0, :flat"), "the layer gate does not send a flat drawable into :flat")
         assertTrue(
             gate.contains("Ljava/lang/Class;->getName()Ljava/lang/String;"),
             "the flat path is not logged with the drawable class",
@@ -78,7 +78,7 @@ class SeekbarPatchTest {
         val guard = apply.indexOf("instance-of v0, p1, Landroid/graphics/drawable/LayerDrawable;")
         val walk = apply.indexOf("getNumberOfLayers()I")
         assertTrue(guard > 0, "the layer guard is missing")
-        assertTrue(apply.contains("if-nez v0, :flat"), "a layer drawable does not leave the flat path")
+        assertTrue(apply.contains("if-eqz v0, :flat"), "a layer drawable does not leave the flat path")
         assertTrue(walk > guard, "the walk must follow the guard")
         val gate = apply.substringBefore("\n    :family\n")
         // A flat drawable is wrapped instead of being dropped, so the installer is reached
@@ -115,7 +115,7 @@ class SeekbarPatchTest {
         val apply = sources[SEEK_SECTIONS_CLASS]!!.substringAfter(".method public static apply")
         val probe = apply.substringBefore("\n    :flat\n")
         assertTrue(probe.contains("instance-of v0, p1, Landroid/graphics/drawable/LayerDrawable;"), "a layer is not kept on the classic path")
-        assertTrue(probe.contains("if-nez v0, :flat"), "a flat source does not fall into the flat path")
+        assertTrue(probe.contains("if-eqz v0, :flat"), "a flat source does not fall into the flat path")
         assertTrue(probe.contains("siblingBar(Landroid/view/View;)Landroid/widget/ProgressBar;"), "the sibling line bar is never resolved")
         assertTrue(probe.contains("move-result-object v8"), "the sibling bar is not kept for the install")
         assertTrue(probe.contains("if-eqz v8, :probe_family"), "a missing sibling does not fall back to the layer walk")

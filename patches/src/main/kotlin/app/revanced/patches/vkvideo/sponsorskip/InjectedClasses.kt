@@ -3993,7 +3993,8 @@ private fun seekbarSectionsSmali(): String = """
         # and the line is the sibling progress bar; the bands are mapped onto that bar's rect
         # (#120) so its own drawable is not needed at all.
         instance-of v0, p1, Landroid/graphics/drawable/LayerDrawable;
-        if-nez v0, :flat
+        # if-eqz: a zero (non-layer) takes the flat path, a layer falls through here.
+        if-eqz v0, :flat
         # A layer source is a real drawing with real layers, so the flat thumb handling
         # below must not own it: find the bar that actually owns it (the composite shell
         # hands us the container) and attach/refresh the wrapper there (#issue121). The
@@ -4001,7 +4002,8 @@ private fun seekbarSectionsSmali(): String = """
         # attach helper absorbs by refreshing the cached wrapper (no constructor).
         invoke-static {p0, p1}, $SEEK_SECTIONS_CLASS;->barOwning(Landroid/view/View;Landroid/graphics/drawable/Drawable;)Landroid/widget/ProgressBar;
         move-result-object v8
-        if-eqz v8, :own
+        # if-nez: a resolved owner (nonzero) attaches; null falls through to the sibling.
+        if-nez v8, :own
         # The page shell hands us the thumb bar: the line lives on its sibling. No sibling
         # at all means an older shell whose own bar is the line — keep the layer walk.
         invoke-static {p0}, $SEEK_SECTIONS_CLASS;->siblingBar(Landroid/view/View;)Landroid/widget/ProgressBar;
