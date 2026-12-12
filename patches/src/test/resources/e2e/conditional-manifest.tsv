@@ -16,7 +16,7 @@ Lapp/revanced/extension/sponsorskip/PlayedSections;#onBoundsChange(Landroid/grap
 Lapp/revanced/extension/sponsorskip/PlayedSections;#setAlpha(I)V	if-eqz
 Lapp/revanced/extension/sponsorskip/Rules;#classify(JLjava/lang/String;IJJ)I	if-eqz,if-eqz,if-nez,if-nez,if-nez,if-nez,if-nez,if-nez,if-nez,if-nez,if-nez,if-gez,if-eqz
 Lapp/revanced/extension/sponsorskip/SeekbarSections;#apply(Landroid/view/View;Landroid/graphics/drawable/Drawable;)V	if-nez,if-eqz,if-nez,if-eqz,if-eqz,if-eqz,if-eqz,if-eqz,if-nez,if-eqz,if-eqz,if-eqz,if-eqz,if-eqz,if-eqz,if-eqz,if-lez,if-ge,if-ne,if-gez,if-ge,if-eqz,if-eqz,if-nez,if-nez,if-eqz,if-nez,if-ltz,if-eqz,if-ge,if-ge,if-eqz,if-nez,if-ge,if-ne,if-gez,if-eqz,if-eqz,if-eqz,if-nez,if-eqz,if-nez
-Lapp/revanced/extension/sponsorskip/SeekbarSections;#attach(Landroid/widget/ProgressBar;Landroid/graphics/drawable/Drawable;)V	if-eqz,if-nez,if-eqz,if-eqz,if-ne,if-eqz,if-nez
+Lapp/revanced/extension/sponsorskip/SeekbarSections;#attach(Landroid/widget/ProgressBar;Landroid/graphics/drawable/Drawable;)V	if-eqz,if-nez,if-eqz,if-eqz,if-eq,if-eqz,if-nez
 Lapp/revanced/extension/sponsorskip/SeekbarSections;#barOwning(Landroid/view/View;Landroid/graphics/drawable/Drawable;)Landroid/widget/ProgressBar;	if-eqz,if-eqz,if-ne,if-eqz,if-ge,if-eqz
 Lapp/revanced/extension/sponsorskip/SeekbarSections;#invalidate()V	if-eqz,if-eqz
 Lapp/revanced/extension/sponsorskip/SeekbarSections;#rebind(Landroid/view/View;)V	if-eqz,if-nez,if-nez,if-eqz,if-eqz
@@ -52,7 +52,7 @@ Lapp/revanced/extension/sponsorskip/SkipEngine;#pairAlive(Lp73/a;Lcom/vk/dto/com
 Lapp/revanced/extension/sponsorskip/SkipEngine;#postMain(Ljava/lang/Runnable;)V	if-eqz
 Lapp/revanced/extension/sponsorskip/SkipEngine;#put(Lp73/a;Lapp/revanced/extension/sponsorskip/SkipEngine$State;)V	if-eqz,if-ne,if-eqz,if-eqz,if-eqz
 Lapp/revanced/extension/sponsorskip/SkipEngine;#rearm(Lapp/revanced/extension/sponsorskip/SkipEngine$State;J)V	if-eqz,if-ge,if-ltz,if-gez
-Lapp/revanced/extension/sponsorskip/SkipEngine;#redraw(Lapp/revanced/extension/sponsorskip/SkipEngine$State;)V	if-eqz,if-eqz,if-gez
+Lapp/revanced/extension/sponsorskip/SkipEngine;#redraw(Lapp/revanced/extension/sponsorskip/SkipEngine$State;)V	if-eqz,if-nez,if-gez
 Lapp/revanced/extension/sponsorskip/SkipEngine;#reload(Lapp/revanced/extension/sponsorskip/SkipEngine$State;)V	if-eqz,if-eqz,if-eqz,if-eqz,if-ge,if-ltz,if-eqz
 Lapp/revanced/extension/sponsorskip/SkipEngine;#rememberBar(Landroid/view/View;)V	if-eqz
 Lapp/revanced/extension/sponsorskip/SkipEngine;#rememberVideo(Lp73/a;Lcom/vk/dto/common/VideoFile;)V	if-eqz,if-eqz,if-eq

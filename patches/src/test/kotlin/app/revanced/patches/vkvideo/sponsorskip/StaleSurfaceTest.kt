@@ -204,7 +204,7 @@ class StaleSurfaceTest {
     @Test
     fun `the wrapper declares the stamp and the cache drop`() {
         val source = sponsorSkipSources()[PLAYED_SECTIONS_CLASS]!!
-        assertTrue(source.contains(".field private stamp:Ljava/lang/Object;"))
+        assertTrue(source.contains(".field public stamp:Ljava/lang/Object;"), "the stamp must be readable across classes")
         val clear = source.substringAfter(".method public clearCache").substringBefore(".end method")
                 assertTrue(clear.contains("iput-object v0, p0, $PLAYED_SECTIONS_CLASS->segments:$SEGMENT_ARRAY"))
         assertTrue(clear.contains("iput-wide v1, p0, $PLAYED_SECTIONS_CLASS->duration:J"))

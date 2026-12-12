@@ -845,7 +845,29 @@ class E2eStructuralInvariantsTest {
         val clear = attach.indexOf(smali("$PLAYED_SECTIONS_CLASS;->clearCache()V"))
         assertTrue(live in 0 until cmp, "attach reuses a cached wrapper without reading the live state")
         assertTrue(cmp in 0 until clear, "the cached wrapper is reused without the video identity check")
-        assertTrue(Regex("""if-ne v\d+, v\d+, :\w+""").containsMatchIn(attach.substring(cmp)), "the identity check does not keep the same-video cache")
+        // Destination, not mnemonic: the same identity must skip the drop, a different one
+        // must fall through into it.
+        val branch = Regex("""if-\w+ v\d+, v\d+, :(\w+)""").find(attach.substring(cmp))!!
+        val label = branch.groupValues[1]
+        val keep = Regex("(?m)^\\s*:$label\\s*$").find(attach, branch.range.last)!!.range.first
+        assertTrue(clear < keep, "the different-video path does not reach the cache drop before :$label")
+        val fallThrough = attach.substring(branch.range.last, keep)
+        assertTrue(fallThrough.contains(smali("$PLAYED_SECTIONS_CLASS;->clearCache()V")), "a changed identity skips the drop")
+    }
+
+    @Test
+    fun `redraw renders the owner and hides a non-owner`() {
+        val redraw = method(SKIP_ENGINE_CLASS, ".method public static redraw", "redraw()")
+        val own = redraw.indexOf("->owns(")
+        val resultReg = Regex("""move-result (v\d+)""").find(redraw.substring(own))!!.groupValues[1]
+        val branch = Regex("""if-\w+ $resultReg, :(\w+)""").find(redraw.substring(own))!!
+        val label = branch.groupValues[1]
+        val at = own + branch.range.last
+        val hidden = redraw.indexOf("->hide(", at)
+        val target = Regex("(?m)^\\s*:$label\\s*$").find(redraw, at)!!.range.first
+        assertTrue(hidden in at..target, "the done path does not hide before :$label")
+        // if-nez is "nonzero" = the owner: that polarity must branch into the render path.
+        assertTrue(branch.value.startsWith("if-nez $resultReg,"), "the owner polarity is inverted")
     }
 
     @Test

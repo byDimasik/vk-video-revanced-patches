@@ -1439,7 +1439,9 @@ private fun skipEngineSmali(): String = """
         # chip over the owner's (#99).
         invoke-static {p0}, $SKIP_BUTTON_CLASS;->owns($SKIP_STATE_CLASS;)Z
         move-result v2
-        if-eqz v2, :owner
+        # if-nez is "nonzero", i.e. the owner: it renders, a non-owner falls through to the
+        # hide. `if-eqz` here reversed the gate and hid exactly the owning state (#124).
+        if-nez v2, :owner
         invoke-static {p0}, $SKIP_BUTTON_CLASS;->hide($SKIP_STATE_CLASS;)V
         return-void
 
@@ -2709,7 +2711,8 @@ private fun playedSectionsSmali(): String = """
     # Identity of the video the cached [segments] belong to (#123): a bar survives a player
     # view recycle, so the bands must be dropped when the engine's live state names another
     # video instead of repainting the previous one's intervals over the new timeline.
-    .field private stamp:Ljava/lang/Object;
+    # Public: SeekbarSections.attach reads and writes it across classes.
+    .field public stamp:Ljava/lang/Object;
     .field private target:Landroid/graphics/Canvas;
     .field private intervals:Ljava/util/List;
     .field private width:I
@@ -2887,7 +2890,8 @@ private fun playedSectionsSmali(): String = """
     # Drops the remembered bands. Called when the bar is about to draw for a different
     # video than the one the cache was filled for (#123).
     .method public clearCache()V
-        .registers 3
+        # Four registers: the wide zero needs a pair that must not overlap p0 (v3).
+        .registers 4
 
         const/4 v0, 0x0
         iput-object v0, p0, $PLAYED_SECTIONS_CLASS->segments:$SEGMENT_ARRAY
@@ -4100,7 +4104,9 @@ private fun seekbarSectionsSmali(): String = """
         if-eqz v3, :stamp_keep
         iget-object v3, v3, $SKIP_STATE_CLASS;->video:Lcom/vk/dto/common/VideoFile;
         iget-object v0, v2, $PLAYED_SECTIONS_CLASS;->stamp:Ljava/lang/Object;
-        if-ne v3, v0, :stamp_keep
+        # if-eq is "equal": the same video keeps the bands, a different one falls through
+        # into the drop.
+        if-eq v3, v0, :stamp_keep
         invoke-virtual {v2}, $PLAYED_SECTIONS_CLASS;->clearCache()V
 
         :stamp_keep
