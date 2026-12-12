@@ -31,7 +31,7 @@ class SeekbarPatchTest {
             "apply no longer accepts a plain LayerDrawable",
         )
         val gate = apply.substringBefore("\n    :family\n")
-        assertTrue(gate.contains("if-nez v0, :layer"), "the layer gate does not let a layer through and a flat one fall into :flat")
+        assertTrue(gate.contains("if-eqz v0, :flat"), "the layer gate does not send a flat drawable into :flat")
         assertTrue(
             gate.contains("Ljava/lang/Class;->getName()Ljava/lang/String;"),
             "the flat path is not logged with the drawable class",
@@ -78,7 +78,7 @@ class SeekbarPatchTest {
         val guard = apply.indexOf("instance-of v0, p1, Landroid/graphics/drawable/LayerDrawable;")
         val walk = apply.indexOf("getNumberOfLayers()I")
         assertTrue(guard > 0, "the layer guard is missing")
-        assertTrue(apply.contains("if-nez v0, :layer"), "a layer drawable does not reach the installer")
+        assertTrue(apply.contains("if-eqz v0, :flat"), "a layer drawable does not leave the flat path")
         assertTrue(walk > guard, "the walk must follow the guard")
         val gate = apply.substringBefore("\n    :family\n")
         // A flat drawable is wrapped instead of being dropped, so the installer is reached
@@ -113,21 +113,21 @@ class SeekbarPatchTest {
         // is a plain ColorDrawable; the visible line is the sibling seek_bar_progress bar. The
         // bands are mapped onto that bar's rect, so its own (unreadable) drawable is not needed.
         val apply = sources[SEEK_SECTIONS_CLASS]!!.substringAfter(".method public static apply")
-        val probe = apply.substringBefore("\n    :layer\n")
+        val probe = apply.substringBefore("\n    :flat\n")
         assertTrue(probe.contains("instance-of v0, p1, Landroid/graphics/drawable/LayerDrawable;"), "a layer is not kept on the classic path")
-        assertTrue(probe.contains("if-nez v0, :layer"), "the layer gate does not send layers to the walk")
+        assertTrue(probe.contains("if-eqz v0, :flat"), "a flat source does not fall into the flat path")
         assertTrue(probe.contains("siblingBar(Landroid/view/View;)Landroid/widget/ProgressBar;"), "the sibling line bar is never resolved")
         assertTrue(probe.contains("move-result-object v8"), "the sibling bar is not kept for the install")
         assertTrue(probe.contains("if-eqz v8, :probe_family"), "a missing sibling does not fall back to the layer walk")
+        // A layer source is attached through the owning bar and returns before the flat
+        // handler, so neither the thumb clear nor the synthetic flat install runs for it.
+        assertTrue(probe.contains("attach(Landroid/widget/ProgressBar;Landroid/graphics/drawable/Drawable;)V"), "a layer source is not attached")
+        assertTrue(probe.contains("return-void"), "the layer branch does not return before the flat handler")
+        // The flat handler still owns a plain source: thumb clear, sibling install.
+        val flat = apply.substringAfter("\n    :flat\n").substringBefore("\n    :family\n")
         assertTrue(probe.contains("setProgressDrawable(Landroid/graphics/drawable/Drawable;)V"), "the thumb's own overlay drawable is not dropped")
         assertTrue(probe.contains("const/4 v0, 0x0"), "the thumb is not cleared with a null drawable")
-        assertTrue(probe.contains("goto :flat_src"), "the probe does not jump to the shared installer")
         assertTrue(probe.contains("instance-of v0, p1, Landroid/graphics/drawable/ColorDrawable;"), "the track replay is not keyed to a non-transparent source")
-        // The classic gate still follows the probe and only layers continue to :family.
-        assertTrue(apply.contains(":layer\n    instance-of v0, p1, Landroid/graphics/drawable/LayerDrawable;"), "the classic gate is missing after the probe")
-        assertTrue(apply.contains("if-eqz v0, :flat\n    goto :family"), "non-layers do not escape the classic gate")
-        // The flat fallback still resolves a sibling when the probe did not.
-        val flat = apply.substringAfter("\n    :flat\n").substringBefore("\n    :family\n")
         assertTrue(flat.contains(":flat_sibling"), "the fallback sibling route is missing")
         // The own-bar selector keeps a real drawable and routes only a transparent one.
         assertTrue(flat.contains("if-nez v0, :flat_sibling"), "a real own drawable is routed to the sibling")
@@ -202,11 +202,12 @@ class SeekbarPatchTest {
     @Test
     fun `the played drawable reads the thickness family through reflection`() {
         val drawable = sources[PLAYED_SECTIONS_CLASS]!!
-        val init = drawable.substringAfter(".method public constructor <init>")
+        val init = drawable.substringAfter(".method private bind")
         listOf("d", "a", "b", "e", "f").forEach {
-            assertTrue(init.contains("const-string v1, \"$it\""), "the round field $it is not resolved")
+            assertTrue(init.contains("const-string v2, \"$it\""), "the round field $it is not resolved")
         }
-        assertTrue(init.contains("const-class v2, Lyr7/a;"), "the rect item class is not resolved")
+        assertTrue(init.contains("const-class v1, Lyr7/a;"), "the rect item class is not resolved")
+        assertTrue(drawable.substringAfter(".method public constructor <init>").contains("->bind(Landroid/graphics/drawable/Drawable;)V"), "the constructor does not use the binder")
         assertTrue(drawable.contains(".method private static field(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;"))
         val rounds = drawable.substringAfter(".method private drawRounds")
         assertTrue(rounds.contains("$PLAYED_SECTIONS_CLASS->selected:Ljava/lang/reflect/Field;"), "the current segment is not read")
@@ -719,6 +720,162 @@ class SeekbarPatchTest {
         assertTrue(
             listener.contains(smali("invoke-static/range {p1 .. p9}, $SEEK_SECTIONS_CLASS;->relayout(Landroid/view/View;IIIIIIII)V")),
             "the listener does not forward the full callback",
+        )
+    }
+
+    @Test
+    fun `a layer source rides the owning bar and never re-wraps`() {
+        val apply = sources[SEEK_SECTIONS_CLASS]!!.substringAfter(".method public static apply")
+        // A real layer source is routed away from the flat thumb handling into the attach
+        // helper, through the bar that owns the drawable (container shell) or its sibling
+        // (page shell). The app re-sets its own drawable every tick, so wrapping anew is
+        // what flickers.
+        assertTrue(
+            apply.contains("instance-of v0, p1, Landroid/graphics/drawable/LayerDrawable;"),
+            "the layer guard is gone",
+        )
+        assertTrue(
+            apply.contains(smali("$SEEK_SECTIONS_CLASS;->barOwning(Landroid/view/View;Landroid/graphics/drawable/Drawable;)Landroid/widget/ProgressBar;")),
+            "a layer source is not handed to the bar that owns it",
+        )
+        assertTrue(
+            apply.contains(smali("$SEEK_SECTIONS_CLASS;->attach(Landroid/widget/ProgressBar;Landroid/graphics/drawable/Drawable;)V")),
+            "the owning bar is not attached to",
+        )
+        val layer = apply.substringAfter("instance-of v0, p1, Landroid/graphics/drawable/LayerDrawable;")
+        assertTrue(
+            layer.indexOf(smali("$SEEK_SECTIONS_CLASS;->siblingBar(Landroid/view/View;)Landroid/widget/ProgressBar;")) <
+                layer.indexOf(smali("$SEEK_SECTIONS_CLASS;->attach(Landroid/widget/ProgressBar;Landroid/graphics/drawable/Drawable;)V")),
+            "the sibling line bar is not tried before the attach",
+        )
+        // The clear of the host bar happens on the flat path only, after the layer branch
+        // has returned: a layer source must not lose the thumb bar's own drawing.
+        assertTrue(
+            apply.indexOf(smali("$SEEK_SECTIONS_CLASS;->attach(Landroid/widget/ProgressBar;Landroid/graphics/drawable/Drawable;)V")) <
+                apply.indexOf("setProgressDrawable(Landroid/graphics/drawable/Drawable;)V"),
+            "the layer branch does not return before the flat install",
+        )
+        assertTrue(apply.contains("if-eqz v8, :probe_family"), "a missing target does not fall back to the layer walk")
+    }
+
+    @Test
+    fun `a second apply reuses the installed wrapper instead of constructing one`() {
+        val sections = sources[SEEK_SECTIONS_CLASS]!!
+        val attach = sections.substringAfter(".method private static attach").substringBefore(".end method")
+        val read = attach.indexOf("getProgressDrawable()Landroid/graphics/drawable/Drawable;")
+        val guard = attach.indexOf("instance-of v1, v0, $PLAYED_SECTIONS_CLASS")
+        val cache = attach.indexOf(smali("$SEEK_SECTIONS_CLASS;->CACHE:Ljava/util/WeakHashMap;"))
+        val ctor = attach.indexOf("new-instance v2, $PLAYED_SECTIONS_CLASS")
+        assertTrue(read > 0, "the bar's current drawable is not inspected")
+        assertTrue(guard > read, "an already installed wrapper is not recognised")
+        assertTrue(cache > read, "the per-bar wrapper cache is not consulted")
+        assertTrue(ctor > cache, "the constructor does not sit behind the cache lookup")
+        assertTrue(
+            attach.contains(smali("$PLAYED_SECTIONS_CLASS;->setSource(Landroid/graphics/drawable/Drawable;)V")),
+            "a reused wrapper is not re-pointed at the fresh source",
+        )
+        // The cache hit must not run the constructor: it swaps the source on the surviving
+        // instance and re-installs only that instance (single call, no null-clear, no ctor).
+        val reuse = attach.substring(cache, ctor)
+        assertTrue(reuse.contains("setSource(Landroid/graphics/drawable/Drawable;)V"), "the reuse leg does not update the source")
+        assertFalse(reuse.contains("new-instance"), "the cache hit still constructs a wrapper")
+        assertTrue(attach.contains("invalidateSelf()V"), "the reused wrapper is not repainted")
+    }
+
+    @Test
+    fun `setSource rebinds the wrapper without a constructor`() {
+        val drawable = sources[PLAYED_SECTIONS_CLASS]!!
+        assertTrue(drawable.contains(".method public setSource(Landroid/graphics/drawable/Drawable;)V"), "setSource is missing")
+        val set = drawable.substringAfter(".method public setSource").substringBefore(".end method")
+        assertTrue(set.contains(smali("$PLAYED_SECTIONS_CLASS;->source:Landroid/graphics/drawable/Drawable;")), "the source is not replaced")
+        assertTrue(set.contains(smali("$PLAYED_SECTIONS_CLASS;->bind(Landroid/graphics/drawable/Drawable;)V")), "the source is not rebound")
+        assertFalse(set.contains("new-instance"), "setSource constructs a drawable")
+        val init = drawable.substringAfter(".method public constructor <init>(Landroid/graphics/drawable/Drawable;IIZ)V")
+        assertTrue(init.contains(smali("iput-object p1, p0, $PLAYED_SECTIONS_CLASS->source:Landroid/graphics/drawable/Drawable;")), "the constructor does not store the source")
+        assertTrue(init.contains(smali("$PLAYED_SECTIONS_CLASS;->bind(Landroid/graphics/drawable/Drawable;)V")), "the constructor does not share the binder")
+        val bind = drawable.substringAfter(".method private bind").substringBefore(".end method")
+        assertTrue(bind.contains("instance-of v0, p1, Lis7/b;"), "the binder does not classify the round family")
+        assertTrue(bind.contains(":flat"), "the binder does not degrade to the flat draw")
+    }
+
+    @Test
+    fun `the binder classifies the redesign boundary drawable and binds its boundary list`() {
+        // The device CCE (#122): is7/e has no interval objects — its `b` is an I colour and
+        // the boundaries live in the p/q Float lists, so the non-round `b` bind alone throws
+        // ClassCastException on the first draw of the redesign line.
+        val drawable = sources[PLAYED_SECTIONS_CLASS]!!
+        val bind = drawable.substringAfter(".method private bind").substringBefore(".end method")
+        assertTrue(bind.contains("instance-of v0, p1, Lis7/e;"), "the binder does not recognise the boundary family")
+        val bound = bind.substringAfter("\n        :bound\n").substringBefore(":try_end")
+        assertTrue(
+            bound.contains("const-string v2, \"q\"") &&
+                bound.indexOf("const-string v2, \"q\"") < bound.indexOf(smali("$PLAYED_SECTIONS_CLASS;->list:Ljava/lang/reflect/Field;")),
+            "the boundary family does not bind its interval list (q)",
+        )
+        assertTrue(
+            bound.contains("const-string v2, \"g\"") &&
+                bound.indexOf("const-string v2, \"g\"") < bound.indexOf(smali("$PLAYED_SECTIONS_CLASS;->thin:Ljava/lang/reflect/Field;")),
+            "the boundary family does not bind its line thickness (g)",
+        )
+        assertTrue(bound.contains(smali("$PLAYED_SECTIONS_CLASS;->boundary:Z")), "the boundary mode is not recorded")
+        // The class check must guard the branch: `if-eqz` on the is7/e answer enters :bound,
+        // and only a non-boundary source falls through to the classic object binds.
+        assertTrue(
+            Regex("""(?s)instance-of v\d+, p1, Lis7/e;.*?if-nez v\d+, :bound""").containsMatchIn(bind),
+            "the boundary branch is inverted",
+        )
+        val classic = bind.substringAfter(smali("instance-of v0, p1, Lis7/e;")).substringAfter(":bound")
+        assertTrue(classic.contains("const-string v2, \"b\""), "the classic family lost its object-list bind")
+        assertTrue(requiredMethods.getValue(PLAYED_SECTIONS_CLASS).contains("drawSpans:0"), "drawSpans is not in the method contract")
+        assertTrue(requiredFields.getValue(PLAYED_SECTIONS_CLASS).contains("boundary"), "the boundary flag is not in the field contract")
+    }
+
+    @Test
+    fun `boundary sources dispatch to drawSpans instead of the object walk`() {
+        val drawable = sources[PLAYED_SECTIONS_CLASS]!!
+        val draw = drawable.substringAfter(".method public draw").substringBefore(".end method")
+        val spans = draw.substringAfter(":spans").substringBefore(":source")
+        assertTrue(
+            draw.contains(smali("$PLAYED_SECTIONS_CLASS;->boundary:Z")) &&
+                draw.indexOf(smali("$PLAYED_SECTIONS_CLASS;->boundary:Z")) < draw.indexOf(":spans"),
+            "the draw path does not check the boundary mode",
+        )
+        assertTrue(Regex("""(?s)boundary:Z.*?if-nez v\d+, :spans""").containsMatchIn(draw), "the boundary dispatch polarity is inverted")
+        assertTrue(spans.contains(smali("$PLAYED_SECTIONS_CLASS;->drawSpans()V")), "the boundary mode does not reach drawSpans")
+        // Floats in a boundary list: the reader must widen through Number, never cast to a
+        // Pair/List item shape.
+        val reader = drawable.substringAfter(".method private drawSpans").substringBefore(".end method")
+        assertTrue(reader.contains("check-cast v3, Ljava/lang/Number;"), "boundary items are not read as Numbers")
+        assertTrue(reader.contains("floatValue()F"), "boundary items are not converted to floats")
+        assertTrue(
+            reader.indexOf("add-int/lit8 v3, v1, 0x1") > 0,
+            "the reader does not pair consecutive boundaries",
+        )
+        assertTrue(reader.contains(smali("$PLAYED_SECTIONS_CLASS;->fractionEnd:F")), "the span end is not stored for colour()")
+        assertTrue(Regex("""if-lt v2, v3, :done""").containsMatchIn(reader), "the two-boundary floor is inverted")
+    }
+
+    @Test
+    fun `a fault anywhere in draw degrades to a source replay`() {
+        // apply's catch cannot see the draw callback: the containment must live in draw,
+        // cover the field cast, and replay the source instead of propagating (#122).
+        val drawable = sources[PLAYED_SECTIONS_CLASS]!!
+        val draw = drawable.substringAfter(".method public draw").substringBefore(".end method")
+        val body = draw.indexOf(":try_body")
+        val bodyEnd = draw.indexOf(":try_body_end")
+        val cast = draw.indexOf("Ljava/util/List;")
+        assertTrue(body > 0 && bodyEnd > body, "draw has no body try block")
+        assertTrue(body < cast && cast < bodyEnd, "the body try block does not cover the interval cast")
+        assertTrue(
+            draw.contains(".catch Ljava/lang/Throwable; {:try_body .. :try_body_end} :draw_fail"),
+            "draw has no Throwable containment",
+        )
+        val handler = draw.substringAfter("\n        :draw_fail\n").substringBefore(".catch")
+        assertTrue(handler.contains("\"draw-fail\""), "the draw failure is not logged")
+        assertTrue(
+            handler.contains(smali("$PLAYED_SECTIONS_CLASS;->source:Landroid/graphics/drawable/Drawable;")) &&
+                handler.contains("Landroid/graphics/drawable/Drawable;->draw(Landroid/graphics/Canvas;)V"),
+            "the handler does not replay the source",
         )
     }
 }

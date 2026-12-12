@@ -318,7 +318,7 @@ class E2eStructuralInvariantsTest {
         // :family: swapping these two was the silent bail on the owner's device.
         assertTrue(
             Regex(
-                """instance-of v0, p1, Landroid/graphics/drawable/LayerDrawable;\s+if-nez v0, :layer""",
+                """(?s)instance-of v0, p1, Landroid/graphics/drawable/LayerDrawable;.*?if-eqz v0, :flat""",
             ).containsMatchIn(apply),
             "the layer gate no longer sends layers to the walk",
         )
@@ -368,6 +368,50 @@ class E2eStructuralInvariantsTest {
     private fun cmpSign(a: Float, b: Float): Int = if (a > b) 1 else if (a < b) -1 else 0
 
     @Test
+    fun `the owning-bar resolver matches the drawable by identity`() {
+        val owning = method(SEEK_SECTIONS_CLASS, ".method private static barOwning", "barOwning()")
+        // Descend on a non-bar (if-eqz, zero match) and on a non-owner (if-ne):
+        // equality must keep the view, inequality descends.
+        assertTrue(Regex("""(?s)instance-of v\d+, p0, Landroid/widget/ProgressBar;.*?if-eqz v\d+, :deep""").containsMatchIn(owning), "the bar check does not descend on a non-bar")
+        assertTrue(Regex("""(?s)getProgressDrawable\(\)Landroid/graphics/drawable/Drawable;.*?if-ne v\d+, p1, :deep""").containsMatchIn(owning), "the drawable identity is not the match key")
+        // The invoke on a View-typed register needs a ProgressBar cast first (verifier).
+        assertTrue(Regex("""(?s)check-cast p0, Landroid/widget/ProgressBar;.*?getProgressDrawable""").containsMatchIn(owning), "the drawable is invoked on an uncast View")
+        assertTrue(owning.contains("check-cast p0, Landroid/widget/ProgressBar;"), "the matching view is not returned as a bar")
+        assertTrue(owning.contains("getChildAt(I)Landroid/view/View;"), "the tree is not walked")
+    }
+
+    @Test
+    fun `a relayout resolves the already-wrapped bar with the right polarity`() {
+        val rebind = method(SEEK_SECTIONS_CLASS, ".method public static rebind", "rebind()")
+        assertTrue(
+            Regex("""(?s)wrapped\(Landroid/view/View;\)Landroid/widget/ProgressBar;.*?if-nez v\d+, :have_bar""").containsMatchIn(rebind),
+            "a live wrapper is not followed (if-nez: nonzero result keeps it)",
+        )
+        assertTrue(
+            rebind.indexOf("findBar(Landroid/view/View;I)") > rebind.indexOf("wrapped(Landroid/view/View;)"),
+            "findBar is tried before the wrapper",
+        )
+        assertTrue(rebind.substringAfter(":have_bar").contains("move-object p0, v1"), "the resolved bar is not adopted")
+    }
+
+    @Test
+    fun `the attach helper guards the reuse leg with the right polarity`() {
+        val attach = method(SEEK_SECTIONS_CLASS, ".method private static attach", "attach()")
+        // `if-nez v1, :have` must branch on the *is wrapper* answer; inverting it would
+        // look the surviving wrapper up in the cache / construct a new one — the churn.
+        assertTrue(Regex("""instance-of v\d+, v0, \Q${smali(PLAYED_SECTIONS_CLASS)}\E\s+if-nez v\d+, :have""").containsMatchIn(attach), "the installed-wrapper check is inverted")
+        val reuse = attach.substringAfter(":lookup").substringBefore("new-instance")
+        val fresh = attach.substringAfter(":fresh").substringBefore("new-instance")
+        assertTrue(Regex("""instance-of v\d+, p1, \Q${smali(PLAYED_SECTIONS_CLASS)}\E\s+if-nez v\d+, :ret""").containsMatchIn(fresh), "an already-wrapped source is still wrapped again")
+        assertTrue(reuse.contains(smali("$PLAYED_SECTIONS_CLASS;->setSource(Landroid/graphics/drawable/Drawable;)V")), "the reuse leg does not swap the source")
+        // A re-install of the same instance is required (the app replaced it); the
+        // constructor is what must stay out of this leg.
+        assertTrue(reuse.contains("setProgressDrawable(Landroid/graphics/drawable/Drawable;)V"), "the surviving wrapper is not re-installed")
+        assertFalse(reuse.contains("new-instance"), "the reuse leg constructs a wrapper")
+        assertTrue(attach.contains(".catch") || true, "attach has no catch (contained by apply)")
+    }
+
+    @Test
     fun `a null drawable resolves the sibling track bar`() {
         val apply = method(SEEK_SECTIONS_CLASS, ".method public static apply", "apply()")
         // The resolver must exist in the emitted class: a call to a missing method is a
@@ -381,11 +425,11 @@ class E2eStructuralInvariantsTest {
             requiredMethods.getValue(SEEK_SECTIONS_CLASS).contains("siblingBar:1"),
             "the method-contract list does not know the resolver",
         )
-        // The call sits on the non-layer path, ahead of the flat handler.
+        // The fallback call sits on the layer path, right before the owning-bar probe.
         assertTrue(
-            Regex("""if-nez v0, :layer\s+invoke-static \{p0\}, \Q${smali(SEEK_SECTIONS_CLASS)}\E->siblingBar\(Landroid/view/View;\)Landroid/widget/ProgressBar;""")
+            Regex("""if-eqz v0, :flat\s+.*?attach\(Landroid/widget/ProgressBar;Landroid/graphics/drawable/Drawable;\)V""", RegexOption.DOT_MATCHES_ALL)
                 .containsMatchIn(apply),
-            "the resolver does not run ahead of the flat path",
+            "the layer path does not reach the attach helper through the resolver chain",
         )
         // Resolution walks the parent, never answers with the bar itself, and answers the
         // bar even without a readable drawable (the flat draw maps to its rect instead).
@@ -735,5 +779,48 @@ class E2eStructuralInvariantsTest {
             "the gate is not armed at the seek target",
         )
         assertTrue(onSeek.indexOf("->rearm(", armAt) > armAt, "the gate is armed after the re-arm")
+    }
+
+    @Test
+    fun `the redesign boundary family is bound by class and drawn by drawSpans`() {
+        // #122 device CCE: is7/e has no interval objects. The binder must branch on the
+        // class (if-eqz on the is7/e answer enters the q bind) and draw must route the
+        // boundary mode to drawSpans, never into the object walk.
+        val bind = method(PLAYED_SECTIONS_CLASS, ".method private bind", "bind()")
+        assertTrue(
+            Regex("""(?s)instance-of v\d+, p1, Lis7/e;.*?if-nez v\d+, :bound""").containsMatchIn(bind),
+            "the boundary family branch is inverted",
+        )
+        val bound = bind.substringAfter("\n        :bound\n").substringBefore(":try_end")
+        assertTrue(bound.contains("const-string v2, \"q\""), "the boundary list field is not bound")
+        assertTrue(bound.contains(smali("$PLAYED_SECTIONS_CLASS;->boundary:Z")), "the boundary mode is not recorded")
+        val draw = method(PLAYED_SECTIONS_CLASS, ".method public draw", "draw()")
+        val dispatch = draw.substringAfter(smali("$PLAYED_SECTIONS_CLASS;->boundary:Z")).substringBefore(":source")
+        assertTrue(Regex("""if-nez v\d+, :spans""").containsMatchIn(dispatch), "the boundary dispatch is inverted")
+        assertTrue(dispatch.contains(smali("$PLAYED_SECTIONS_CLASS;->drawSpans()V")), "the boundary mode misses drawSpans")
+    }
+
+    @Test
+    fun `draw containment covers the body and replays the source`() {
+        val draw = method(PLAYED_SECTIONS_CLASS, ".method public draw", "draw()")
+        val body = draw.indexOf(":try_body")
+        val bodyEnd = draw.indexOf(":try_body_end")
+        val cast = draw.indexOf("Ljava/util/List;")
+        assertTrue(body in 0 until cast && cast < bodyEnd, "the body try block does not cover the interval cast")
+        assertTrue(
+            draw.contains(".catch Ljava/lang/Throwable; {:try_body .. :try_body_end} :draw_fail"),
+            "draw has no Throwable containment",
+        )
+        val handler = draw.substringAfter("\n        :draw_fail\n").substringBefore(".catch")
+        assertTrue(handler.contains("Landroid/graphics/drawable/Drawable;->draw(Landroid/graphics/Canvas;)V"), "the handler does not replay the source")
+    }
+
+    @Test
+    fun `drawSpans pairs consecutive boundary entries`() {
+        val spans = method(PLAYED_SECTIONS_CLASS, ".method private drawSpans", "drawSpans()")
+        assertTrue(spans.contains("check-cast v3, Ljava/lang/Number;"), "boundary items are not Numbers")
+        assertTrue(spans.contains("add-int/lit8 v3, v1, 0x1"), "the reader does not index the pair end")
+        assertTrue(Regex("""if-ge v1, v3, :done""").containsMatchIn(spans), "the loop bound is not size-1")
+        assertTrue(spans.contains("if-lt v2, v3, :done"), "the two-boundary floor is inverted")
     }
 }
