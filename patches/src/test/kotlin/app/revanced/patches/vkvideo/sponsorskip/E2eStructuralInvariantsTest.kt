@@ -318,9 +318,9 @@ class E2eStructuralInvariantsTest {
         // :family: swapping these two was the silent bail on the owner's device.
         assertTrue(
             Regex(
-                """instance-of v0, p1, Landroid/graphics/drawable/LayerDrawable;\s+if-nez v0, :family\s+:flat""",
+                """instance-of v0, p1, Landroid/graphics/drawable/LayerDrawable;\s+if-nez v0, :layer""",
             ).containsMatchIn(apply),
-            "a non-layer drawable no longer reaches the flat wrapper",
+            "the layer gate no longer sends layers to the walk",
         )
         val flat = afterLabel(apply, "flat")
         // The flat path installs the wrapper itself: no layer container to walk.
@@ -381,17 +381,17 @@ class E2eStructuralInvariantsTest {
             requiredMethods.getValue(SEEK_SECTIONS_CLASS).contains("siblingBar:1"),
             "the method-contract list does not know the resolver",
         )
-        // The call sits on the null path: only a null drawable may swap in a sibling.
+        // The call sits on the non-layer path, ahead of the flat handler.
         assertTrue(
-            Regex("""if-nez p1, :flat_src\s+invoke-static \{p0\}, \Q${smali(SEEK_SECTIONS_CLASS)}\E->siblingBar\(Landroid/view/View;\)Landroid/widget/ProgressBar;""")
+            Regex("""if-nez v0, :layer\s+invoke-static \{p0\}, \Q${smali(SEEK_SECTIONS_CLASS)}\E->siblingBar\(Landroid/view/View;\)Landroid/widget/ProgressBar;""")
                 .containsMatchIn(apply),
-            "the resolver does not run (or does not take the bar) on the null path",
+            "the resolver does not run ahead of the flat path",
         )
-        // Resolution walks the parent, never answers with the bar itself, and needs a drawable.
+        // Resolution walks the parent, never answers with the bar itself, and answers the
+        // bar even without a readable drawable (the flat draw maps to its rect instead).
         assertTrue(sibling.contains("getParent()Landroid/view/ViewParent;"), "the parent is not walked")
         assertTrue(sibling.contains("ViewGroup;->getChildAt(I)Landroid/view/View;"), "the children are not scanned")
         assertTrue(sibling.contains("if-eq v4, p0, :next"), "the bar is skipped only by inequality, so every sibling is skipped too")
-        assertTrue(sibling.contains("getProgressDrawable()Landroid/graphics/drawable/Drawable;"), "the sibling is not checked for a drawable")
         // Evaluated, not just shape-matched: only the bar itself may be skipped, or a usable
         // sibling is skipped too and the call answers null for the exact case it exists for.
         val self = Regex("""if-(eq|ne) v4, p0, :next""").find(sibling)
@@ -399,50 +399,38 @@ class E2eStructuralInvariantsTest {
         fun skips(childIsBar: Boolean) = if (self!!.groupValues[1] == "eq") childIsBar else !childIsBar
         assertTrue(skips(true), "the bar itself is not skipped")
         assertFalse(skips(false), "a sibling is skipped as well")
-        assertTrue(sibling.contains("if-eqz v5, :next"), "a drawable-less sibling ends the scan")
+        assertTrue(sibling.contains("return-object v4"), "the found sibling bar is not returned")
+        assertFalse(sibling.contains("getProgressDrawable()Landroid"), "the resolver still demands a readable drawable")
     }
 
     @Test
-    fun `a wrapped sibling track is replayed so the line survives outside the bands`() {
+    fun `bands are mapped onto the sibling line rect, not the thumb bar`() {
         val apply = method(SEEK_SECTIONS_CLASS, ".method public static apply", "apply()")
-        val flat = afterLabel(apply, "flat")
-        val resolved = beforeLabel(flat, "flat_src")
-        // The flag starts on the flat transparent default and only the sibling source turns
-        // it on: the sibling drawable IS the visible track, the flat one has no background.
-        assertTrue(resolved.contains("const/4 v11, 0x0"), "the track flag is not initialised off")
-        val take = resolved.indexOf("getProgressDrawable()Landroid/graphics/drawable/Drawable;")
-        val reassign = resolved.indexOf("move-result-object p1")
-        val mark = resolved.indexOf("const/4 v11, 0x1")
-        assertTrue(take in 1 until mark, "the sibling drawable is not read before the flag is set")
-        assertTrue(reassign in take until mark, "the sibling drawable is not what gets wrapped")
-        // ... and the constructor receives the flag instead of a hard-coded false.
-        val wrap = afterLabel(flat, "flat_new")
-        assertTrue(
-            Regex("""move v4, v11\s+invoke-direct \{v9, p1, v5, v6, v4\}, \S+-><init>\(Landroid/graphics/drawable/Drawable;IIZ\)V""")
-                .containsMatchIn(wrap),
-            "the track flag does not reach the wrapper constructor",
-        )
-        // drawFlat replays the source exactly while track is set (`:nobg` is the skip).
+        val probe = beforeLabel(apply, "layer")
+        // The probe captures the sibling bar in v8 and lets the shared installer read it.
+        assertTrue(probe.contains("move-result-object v8"), "the sibling bar is not kept")
+        assertTrue(probe.contains("if-eqz v8, :flat"), "a missing sibling does not fall back")
+        assertTrue(probe.contains("goto :flat_src"), "the probe does not jump to the installer")
+        // The flat block hands host and line views to the geometry helper at install/reuse.
+        val flat = beforeLabel(afterLabel(apply, "flat"), "family")
+        assertEquals(2, Regex("""geometry\(Landroid/graphics/drawable/Drawable;Landroid/view/View;Landroid/view/View;\)V""").findAll(flat).count(), "geometry is not captured on both install and reuse")
+        val geometry = method(PLAYED_SECTIONS_CLASS, ".method public static geometry", "geometry()")
+        assertTrue(geometry.contains("lineX:F") && geometry.contains("lineW:F"), "the line rect is not stored")
+        // drawFlat prefers the stored line rect over the host bounds.
         val draw = code(method(PLAYED_SECTIONS_CLASS, ".method private drawFlat", "drawFlat()"))
-        val gate = draw.indexOf("if-eqz v2, :nobg")
-        val replay = draw.indexOf("->draw(Landroid/graphics/Canvas;)V", gate)
-        val nobg = Regex("(?m)^\\s*:nobg\\s*$").find(draw)?.range?.first ?: error("the :nobg label is gone")
-        assertTrue(gate > 0 && replay in gate until nobg, "a track wrapper no longer replays its background")
+        assertTrue(draw.contains("lineW:F"), "the flat draw ignores the stored line width")
+        assertTrue(draw.contains("if-lez v5, :nogeo"), "the line geometry is not guarded")
     }
 
     @Test
     fun `an already wrapped sibling is reused, never wrapped twice`() {
         val apply = method(SEEK_SECTIONS_CLASS, ".method public static apply", "apply()")
         val flat = beforeLabel(afterLabel(apply, "flat"), "family")
-        // The reuse check must come AFTER the sibling reassignment: otherwise a rebind of a
-        // drawable-less bar wraps the sibling's own (already wrapped) drawable again. Bind
-        // it to the p1 reassignment itself, not just the resolver call: the check could sit
-        // between siblingBar() and the move-result and still wrap the stale null.
-        val take = flat.indexOf("getProgressDrawable()Landroid/graphics/drawable/Drawable;")
-        val reassign = flat.indexOf("move-result-object p1", take)
+        // The reuse check runs on the flat path, before any allocation, so a rebind that
+        // comes back with our wrapper never wraps it twice.
         val reuse = flat.indexOf("instance-of v0, p1, ${smali(PLAYED_SECTIONS_CLASS)}")
-        assertTrue(take in 1 until reassign, "the sibling drawable read has no p1 reassignment")
-        assertTrue(reassign in 1 until reuse, "the reuse check still runs before p1 is the sibling drawable")
+        assertTrue(reuse > 0, "the reuse check is gone")
+        assertTrue(flat.indexOf("invalidateSelf()V") > reuse, "a reused wrapper is not repainted")
         val reuseBlock = beforeLabel(flat, "flat_new")
         assertTrue(reuseBlock.contains("invalidateSelf()V"), "the reused wrapper is not repainted")
         assertTrue(reuseBlock.contains("return-void"), "the reuse path still falls through to a fresh wrap")
@@ -540,10 +528,10 @@ class E2eStructuralInvariantsTest {
         )
         assertTrue(pixelBeforeDraw(flat), "the normalised fractions are not scaled to pixels before drawRect")
         assertTrue(flat.contains("drawRect(FFFFLandroid/graphics/Paint;)V"), "the bands are not drawn")
-        // The fractions are bar-local; an inset source starts its line at bounds.left.
+        // The fractions are host-local; the stored line offset starts the bands on the line.
         assertTrue(
-            flat.contains("Rect;->left:I") && flat.contains("add-float v7, v7, v5") && flat.contains("add-float v9, v9, v5"),
-            "the source bounds' left edge is not added to the band edges",
+            flat.contains("->lineX:F") && flat.contains("add-float v7, v7, v3") && flat.contains("add-float v9, v9, v3"),
+            "the sibling line offset is not added to the band edges",
         )
         assertTrue(flat.contains("invoke-virtual {v1, v0}, Landroid/graphics/drawable/Drawable;->draw(Landroid/graphics/Canvas;)V"), "the source replay is gone")
         // A flat background can arrive through the track pass; it must keep its own draw and
