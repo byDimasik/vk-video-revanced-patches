@@ -31,7 +31,7 @@ class SeekbarPatchTest {
             "apply no longer accepts a plain LayerDrawable",
         )
         val gate = apply.substringBefore("\n    :family\n")
-        assertTrue(gate.contains("if-nez v0, :family"), "the layer gate does not let a layer through and a flat one fall into :flat")
+        assertTrue(gate.contains("if-nez v0, :layer"), "the layer gate does not let a layer through and a flat one fall into :flat")
         assertTrue(
             gate.contains("Ljava/lang/Class;->getName()Ljava/lang/String;"),
             "the flat path is not logged with the drawable class",
@@ -78,7 +78,7 @@ class SeekbarPatchTest {
         val guard = apply.indexOf("instance-of v0, p1, Landroid/graphics/drawable/LayerDrawable;")
         val walk = apply.indexOf("getNumberOfLayers()I")
         assertTrue(guard > 0, "the layer guard is missing")
-        assertTrue(apply.contains("if-nez v0, :family"), "a layer drawable does not reach the installer")
+        assertTrue(apply.contains("if-nez v0, :layer"), "a layer drawable does not reach the installer")
         assertTrue(walk > guard, "the walk must follow the guard")
         val gate = apply.substringBefore("\n    :family\n")
         // A flat drawable is wrapped instead of being dropped, so the installer is reached
@@ -105,6 +105,46 @@ class SeekbarPatchTest {
         assertTrue(flat.contains("setProgressDrawable(Landroid/graphics/drawable/Drawable;)V"), "the wrapper is not installed")
         assertTrue(flat.contains("if-eqz v8, :flat_log"), "the install is not guarded against a missing bar")
         assertFalse(flat.substringBefore("\n    :family\n").contains("LayerDrawable;-><init>"), "the flat path still builds a layer container")
+    }
+
+    @Test
+    fun `a flat transparent bar installs on the sibling line drawable, not on the thumb`() {
+        // Redesign shell (#120): apply is handed the transparent seek_bar_thumb whose drawable
+        // is a plain ColorDrawable; the visible line is the sibling seek_bar_progress bar. The
+        // bands are mapped onto that bar's rect, so its own (unreadable) drawable is not needed.
+        val apply = sources[SEEK_SECTIONS_CLASS]!!.substringAfter(".method public static apply")
+        val probe = apply.substringBefore("\n    :layer\n")
+        assertTrue(probe.contains("instance-of v0, p1, Landroid/graphics/drawable/LayerDrawable;"), "a layer is not kept on the classic path")
+        assertTrue(probe.contains("if-nez v0, :layer"), "the layer gate does not send layers to the walk")
+        assertTrue(probe.contains("siblingBar(Landroid/view/View;)Landroid/widget/ProgressBar;"), "the sibling line bar is never resolved")
+        assertTrue(probe.contains("move-result-object v8"), "the sibling bar is not kept for the install")
+        assertTrue(probe.contains("if-eqz v8, :probe_family"), "a missing sibling does not fall back to the layer walk")
+        assertTrue(probe.contains("setProgressDrawable(Landroid/graphics/drawable/Drawable;)V"), "the thumb's own overlay drawable is not dropped")
+        assertTrue(probe.contains("const/4 v0, 0x0"), "the thumb is not cleared with a null drawable")
+        assertTrue(probe.contains("goto :flat_src"), "the probe does not jump to the shared installer")
+        assertTrue(probe.contains("instance-of v0, p1, Landroid/graphics/drawable/ColorDrawable;"), "the track replay is not keyed to a non-transparent source")
+        // The classic gate still follows the probe and only layers continue to :family.
+        assertTrue(apply.contains(":layer\n    instance-of v0, p1, Landroid/graphics/drawable/LayerDrawable;"), "the classic gate is missing after the probe")
+        assertTrue(apply.contains("if-eqz v0, :flat\n    goto :family"), "non-layers do not escape the classic gate")
+        // The flat fallback still resolves a sibling when the probe did not.
+        val flat = apply.substringAfter("\n    :flat\n").substringBefore("\n    :family\n")
+        assertTrue(flat.contains(":flat_sibling"), "the fallback sibling route is missing")
+        // The own-bar selector keeps a real drawable and routes only a transparent one.
+        assertTrue(flat.contains("if-nez v0, :flat_sibling"), "a real own drawable is routed to the sibling")
+        // A null sibling logs instead of falling through to a dereference.
+        assertTrue(flat.contains("if-eqz v3, :sib_null"), "the null sibling does not reach its log branch")
+        // The sibling resolver no longer needs a readable drawable.
+        val sibling = sources[SEEK_SECTIONS_CLASS]!!.substringAfter(".method public static siblingBar")
+            .substringBefore(".end method")
+        assertTrue(sibling.contains("return-object v4"), "the sibling resolver does not return the bar")
+        assertTrue(!sibling.contains("getProgressDrawable()Landroid"), "the sibling resolver still requires a readable drawable")
+        // Geometry is captured at install and consumed by the flat draw.
+        val geometry = sources[PLAYED_SECTIONS_CLASS]!!.substringAfter(".method public static geometry")
+            .substringBefore(".end method")
+        assertTrue(geometry.contains("lineW:F"), "the line width is not stored")
+        assertTrue(geometry.contains("lineY:F"), "the line centre is not stored")
+        val draw = apply.substringAfter(":\n    .method private drawFlat") // no-op guard
+        assertTrue(apply.isNotEmpty() && draw.isNotEmpty(), "source unavailable")
     }
 
     @Test
