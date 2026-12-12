@@ -1505,15 +1505,17 @@ private fun skipEngineSmali(): String = """
     # an AppCompatSeekBar (Samsung keeps the real drawable out of that getter). Fall back to reading
     # every Drawable-typed field along the class chain and take the first non-ColorDrawable one.
     .method public static track(Landroid/widget/ProgressBar;)Landroid/graphics/drawable/Drawable;
-        .registers 7
+        .registers 8
 
         invoke-virtual {p0}, Landroid/widget/ProgressBar;->getProgressDrawable()Landroid/graphics/drawable/Drawable;
         move-result-object v4
+        # A readable drawable is the answer; only a hidden one needs the field walk.
+        if-nez v4, :ret
         invoke-virtual {p0}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
         move-result-object v1
 
         :loop
-        if-nez v1, :ret
+        if-eqz v1, :ret
         :try_f
         invoke-virtual {v1}, Ljava/lang/Class;->getDeclaredFields()[Ljava/lang/reflect/Field;
         move-result-object v2
@@ -1536,7 +1538,7 @@ private fun skipEngineSmali(): String = """
         check-cast v0, Landroid/graphics/drawable/Drawable;
         if-eqz v0, :fnext
         instance-of v5, v0, Landroid/graphics/drawable/ColorDrawable;
-        if-eqz v5, :fnext
+        if-nez v5, :fnext
         return-object v0
 
         :fnext
@@ -3301,8 +3303,10 @@ private fun playedSectionsSmali(): String = """
         cmpl-float v5, v3, v4
         if-lez v5, :nogeo
         move v12, v3
+        # Placement comes from the stored centre; the thickness stays whatever `g` (or the
+        # bounds fallback) accepted above, not the full view height.
         iget v3, v15, $PLAYED_SECTIONS_CLASS;->lineY:F
-        iget v4, v15, $PLAYED_SECTIONS_CLASS;->lineT:F
+        iget v4, v15, $PLAYED_SECTIONS_CLASS;->thick:F
         const/high16 v5, 0x40000000
         div-float v4, v4, v5
         sub-float v8, v3, v4
@@ -3851,7 +3855,7 @@ private fun seekbarSectionsSmali(): String = """
         move-result-object v3
         if-eqz v3, :flat_sibling
         instance-of v0, v3, Landroid/graphics/drawable/ColorDrawable;
-        if-eqz v0, :flat_sibling
+        if-nez v0, :flat_sibling
         move-object p1, v3
         const/4 v11, 0x1
         goto :flat_src
@@ -3859,7 +3863,7 @@ private fun seekbarSectionsSmali(): String = """
         :flat_sibling
         invoke-static {p0}, $SEEK_SECTIONS_CLASS;->siblingBar(Landroid/view/View;)Landroid/widget/ProgressBar;
         move-result-object v3
-        if-nez v3, :sib_null
+        if-eqz v3, :sib_null
         invoke-virtual {v3}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
         move-result-object v0
         invoke-virtual {v0}, Ljava/lang/Class;->getName()Ljava/lang/String;
@@ -3890,7 +3894,7 @@ private fun seekbarSectionsSmali(): String = """
         if-eqz v0, :flat_new
         # A wrapper we installed already comes back as the bar's own drawable: refresh its line
         # geometry, repaint it and re-point CURRENT at it.
-        invoke-static {p1, v8, p0}, $PLAYED_SECTIONS_CLASS;->geometry(Landroid/graphics/drawable/Drawable;Landroid/view/View;Landroid/view/View;)V
+        invoke-static {p1, v8, v8}, $PLAYED_SECTIONS_CLASS;->geometry(Landroid/graphics/drawable/Drawable;Landroid/view/View;Landroid/view/View;)V
         new-instance v0, Ljava/lang/ref/WeakReference;
         invoke-direct {v0, p1}, Ljava/lang/ref/WeakReference;-><init>(Ljava/lang/Object;)V
         sput-object v0, $SEEK_SECTIONS_CLASS;->CURRENT:Ljava/lang/ref/WeakReference;
@@ -3903,7 +3907,7 @@ private fun seekbarSectionsSmali(): String = """
         const/16 v6, 0xff
         move v4, v11
         invoke-direct {v9, p1, v5, v6, v4}, $PLAYED_SECTIONS_CLASS;-><init>(Landroid/graphics/drawable/Drawable;IIZ)V
-        invoke-static {v9, v8, p0}, $PLAYED_SECTIONS_CLASS;->geometry(Landroid/graphics/drawable/Drawable;Landroid/view/View;Landroid/view/View;)V
+        invoke-static {v9, v8, v8}, $PLAYED_SECTIONS_CLASS;->geometry(Landroid/graphics/drawable/Drawable;Landroid/view/View;Landroid/view/View;)V
         if-eqz v8, :flat_log
         invoke-virtual {v8, v9}, Landroid/widget/ProgressBar;->setProgressDrawable(Landroid/graphics/drawable/Drawable;)V
         new-instance v5, Ljava/lang/ref/WeakReference;

@@ -420,6 +420,31 @@ class E2eStructuralInvariantsTest {
         val draw = code(method(PLAYED_SECTIONS_CLASS, ".method private drawFlat", "drawFlat()"))
         assertTrue(draw.contains("lineW:F"), "the flat draw ignores the stored line width")
         assertTrue(draw.contains("if-lez v5, :nogeo"), "the line geometry is not guarded")
+        // Placement uses the stored centre; the accepted `g` thickness must survive it.
+        val geoBlock = draw.substringAfter("if-lez v5, :nogeo").substringBefore(":nogeo")
+        assertTrue(geoBlock.contains("->lineY:F") && geoBlock.contains("->thick:F"), "the band thickness is replaced by the view height")
+        assertTrue(!geoBlock.contains("->lineT:F"), "the view height still overrides the accepted thickness")
+        // Geometry is captured in the frame the wrapper is drawn in (its own bar).
+        assertEquals(2, Regex("""geometry\(Landroid/graphics/drawable/Drawable;Landroid/view/View;Landroid/view/View;\)V""").findAll(flat).count(), "geometry is not captured on both install and reuse")
+        assertTrue(flat.contains("{p1, v8, v8}") || flat.contains("{v9, v8, v8}"), "the geometry frame is not the installation target")
+    }
+
+    @Test
+    fun `the drawable fallback walks only after a null getter, receiver intact`() {
+        val track = method(SKIP_ENGINE_CLASS, ".method public static track", "track()")
+        // A readable getter answer wins; only a null one starts the reflective walk.
+        val ret = track.indexOf("if-nez v4, :ret")
+        val walk = track.indexOf("getDeclaredFields()")
+        assertTrue(ret in 1 until walk, "a non-null getter answer does not return before the walk")
+        // The receiver must not be clobbered by the Drawable const-class register.
+        assertTrue(
+            Regex("""\.method public static track\(Landroid/widget/ProgressBar;\)Landroid/graphics/drawable/Drawable;\s+\.registers 8""")
+                .containsMatchIn(sponsorSkipSources()[SKIP_ENGINE_CLASS]!!),
+            "p0 and v6 share a register",
+        )
+        assertTrue(track.contains("if-eqz v1, :ret"), "the class-chain walk does not stop on a null class")
+        // return the first NON-ColorDrawable field, not the first ColorDrawable one.
+        assertTrue(track.contains("if-nez v5, :fnext"), "the ColorDrawable filter is inverted")
     }
 
     @Test

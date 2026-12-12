@@ -129,6 +129,10 @@ class SeekbarPatchTest {
         // The flat fallback still resolves a sibling when the probe did not.
         val flat = apply.substringAfter("\n    :flat\n").substringBefore("\n    :family\n")
         assertTrue(flat.contains(":flat_sibling"), "the fallback sibling route is missing")
+        // The own-bar selector keeps a real drawable and routes only a transparent one.
+        assertTrue(flat.contains("if-nez v0, :flat_sibling"), "a real own drawable is routed to the sibling")
+        // A null sibling logs instead of falling through to a dereference.
+        assertTrue(flat.contains("if-eqz v3, :sib_null"), "the null sibling does not reach its log branch")
         // The sibling resolver no longer needs a readable drawable.
         val sibling = sources[SEEK_SECTIONS_CLASS]!!.substringAfter(".method public static siblingBar")
             .substringBefore(".end method")
