@@ -788,7 +788,7 @@ class E2eStructuralInvariantsTest {
         // boundary mode to drawSpans, never into the object walk.
         val bind = method(PLAYED_SECTIONS_CLASS, ".method private bind", "bind()")
         assertTrue(
-            Regex("""instance-of v\d+, p1, Lis7/e;\s+if-eqz v\d+, :bound""").containsMatchIn(bind),
+            Regex("""(?s)instance-of v\d+, p1, Lis7/e;.*?if-nez v\d+, :bound""").containsMatchIn(bind),
             "the boundary family branch is inverted",
         )
         val bound = bind.substringAfter("\n        :bound\n").substringBefore(":try_end")
@@ -796,7 +796,7 @@ class E2eStructuralInvariantsTest {
         assertTrue(bound.contains(smali("$PLAYED_SECTIONS_CLASS;->boundary:Z")), "the boundary mode is not recorded")
         val draw = method(PLAYED_SECTIONS_CLASS, ".method public draw", "draw()")
         val dispatch = draw.substringAfter(smali("$PLAYED_SECTIONS_CLASS;->boundary:Z")).substringBefore(":source")
-        assertTrue(Regex("""if-eqz v\d+, :spans""").containsMatchIn(dispatch), "the boundary dispatch is inverted")
+        assertTrue(Regex("""if-nez v\d+, :spans""").containsMatchIn(dispatch), "the boundary dispatch is inverted")
         assertTrue(dispatch.contains(smali("$PLAYED_SECTIONS_CLASS;->drawSpans()V")), "the boundary mode misses drawSpans")
     }
 
@@ -821,5 +821,6 @@ class E2eStructuralInvariantsTest {
         assertTrue(spans.contains("check-cast v3, Ljava/lang/Number;"), "boundary items are not Numbers")
         assertTrue(spans.contains("add-int/lit8 v3, v1, 0x1"), "the reader does not index the pair end")
         assertTrue(Regex("""if-ge v1, v3, :done""").containsMatchIn(spans), "the loop bound is not size-1")
+        assertTrue(spans.contains("if-lt v2, v3, :done"), "the two-boundary floor is inverted")
     }
 }

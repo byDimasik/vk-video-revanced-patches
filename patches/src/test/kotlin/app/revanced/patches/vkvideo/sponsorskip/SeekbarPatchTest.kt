@@ -821,7 +821,7 @@ class SeekbarPatchTest {
         // The class check must guard the branch: `if-eqz` on the is7/e answer enters :bound,
         // and only a non-boundary source falls through to the classic object binds.
         assertTrue(
-            Regex("""instance-of v\d+, p1, Lis7/e;\s+if-eqz v\d+, :bound""").containsMatchIn(bind),
+            Regex("""(?s)instance-of v\d+, p1, Lis7/e;.*?if-nez v\d+, :bound""").containsMatchIn(bind),
             "the boundary branch is inverted",
         )
         val classic = bind.substringAfter(smali("instance-of v0, p1, Lis7/e;")).substringAfter(":bound")
@@ -840,6 +840,7 @@ class SeekbarPatchTest {
                 draw.indexOf(smali("$PLAYED_SECTIONS_CLASS;->boundary:Z")) < draw.indexOf(":spans"),
             "the draw path does not check the boundary mode",
         )
+        assertTrue(Regex("""(?s)boundary:Z.*?if-nez v\d+, :spans""").containsMatchIn(draw), "the boundary dispatch polarity is inverted")
         assertTrue(spans.contains(smali("$PLAYED_SECTIONS_CLASS;->drawSpans()V")), "the boundary mode does not reach drawSpans")
         // Floats in a boundary list: the reader must widen through Number, never cast to a
         // Pair/List item shape.
@@ -851,6 +852,7 @@ class SeekbarPatchTest {
             "the reader does not pair consecutive boundaries",
         )
         assertTrue(reader.contains(smali("$PLAYED_SECTIONS_CLASS;->fractionEnd:F")), "the span end is not stored for colour()")
+        assertTrue(Regex("""if-lt v2, v3, :done""").containsMatchIn(reader), "the two-boundary floor is inverted")
     }
 
     @Test

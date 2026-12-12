@@ -2817,7 +2817,8 @@ private fun playedSectionsSmali(): String = """
         # consecutive pairs; seek/c.H3 seeds q with 0, the sorted episode boundaries and 1).
         # A single hard-coded field name is therefore wrong for this family.
         instance-of v0, p1, Lis7/e;
-        if-eqz v0, :bound
+        # if-nez: a nonzero (is7/e) takes :bound; a zero falls through to the object binds.
+        if-nez v0, :bound
         const-string v2, "b"
         invoke-static {v1, v2}, $PLAYED_SECTIONS_CLASS;->field(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;
         move-result-object v2
@@ -3095,7 +3096,8 @@ private fun playedSectionsSmali(): String = """
 
         :rect
         iget-boolean v11, p0, $PLAYED_SECTIONS_CLASS;->boundary:Z
-        if-eqz v11, :spans
+        # if-nez: a nonzero (boundary source) routes to drawSpans.
+        if-nez v11, :spans
         invoke-direct {p0}, $PLAYED_SECTIONS_CLASS;->drawRects()V
         return-void
 
@@ -3309,7 +3311,8 @@ private fun playedSectionsSmali(): String = """
         invoke-interface {v0}, Ljava/util/List;->size()I
         move-result v2
         const/4 v3, 0x2
-        if-ge v2, v3, :done
+        # if-lt: fewer than two boundaries is nothing to span.
+        if-lt v2, v3, :done
         iget-object v4, v15, $PLAYED_SECTIONS_CLASS;->target:Landroid/graphics/Canvas;
         iget-object v9, v15, $PLAYED_SECTIONS_CLASS;->paint:Landroid/graphics/Paint;
         iget v13, v15, $PLAYED_SECTIONS_CLASS;->thick:F
