@@ -3793,17 +3793,25 @@ private fun seekbarSectionsSmali(): String = """
         # so it cannot be recoloured layer-wise: wrap THAT bar's line, replay it and paint the
         # category rects on its own geometry, and drop the thumb's own overlay drawable so the
         # app's pucks stop floating above the real line.
-        # A LayerDrawable is the classic contract: keep the layer walk. On the redesign shell the
-        # delivered drawable is the thumb's transparent ColorDrawable and the line is the sibling
-        # progress bar; the bands are mapped onto that bar's rect (#120) so its own drawable is
-        # not needed at all.
+        # A LayerDrawable with no sibling line bar is the classic contract: keep the layer walk.
+        # On the redesign shell the delivered drawable is the thumb's transparent ColorDrawable
+        # and the line is the sibling progress bar; the bands are mapped onto that bar's rect
+        # (#120) so its own drawable is not needed at all.
         instance-of v0, p1, Landroid/graphics/drawable/LayerDrawable;
         if-nez v0, :layer
         invoke-static {p0}, $SEEK_SECTIONS_CLASS;->siblingBar(Landroid/view/View;)Landroid/widget/ProgressBar;
         move-result-object v8
-        if-eqz v8, :flat
+        # No sibling: the bar we came from is the line, so the classic layer walk still
+        # owns this case (an older shell without a separate progress bar).
+        if-eqz v8, :probe_family
         const/4 v10, 0x0
+        # A layer source is a real drawing and must be replayed; the thumb's transparent
+        # ColorDrawable is not.
         const/4 v11, 0x0
+        instance-of v0, p1, Landroid/graphics/drawable/ColorDrawable;
+        if-eqz v0, :probe_track
+        const/4 v11, 0x1
+        :probe_track
         # The thumb bar keeps no bands of its own now.
         instance-of v0, v12, Landroid/widget/ProgressBar;
         if-eqz v0, :probe_done
@@ -3812,6 +3820,9 @@ private fun seekbarSectionsSmali(): String = """
         invoke-virtual {v12, v0}, Landroid/widget/ProgressBar;->setProgressDrawable(Landroid/graphics/drawable/Drawable;)V
         :probe_done
         goto :flat_src
+
+        :probe_family
+        goto :family
 
         :layer
         instance-of v0, p1, Landroid/graphics/drawable/LayerDrawable;

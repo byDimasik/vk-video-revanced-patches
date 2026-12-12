@@ -118,10 +118,11 @@ class SeekbarPatchTest {
         assertTrue(probe.contains("if-nez v0, :layer"), "the layer gate does not send layers to the walk")
         assertTrue(probe.contains("siblingBar(Landroid/view/View;)Landroid/widget/ProgressBar;"), "the sibling line bar is never resolved")
         assertTrue(probe.contains("move-result-object v8"), "the sibling bar is not kept for the install")
-        assertTrue(probe.contains("if-eqz v8, :flat"), "a missing sibling does not fall back to the flat block")
+        assertTrue(probe.contains("if-eqz v8, :probe_family"), "a missing sibling does not fall back to the layer walk")
         assertTrue(probe.contains("setProgressDrawable(Landroid/graphics/drawable/Drawable;)V"), "the thumb's own overlay drawable is not dropped")
         assertTrue(probe.contains("const/4 v0, 0x0"), "the thumb is not cleared with a null drawable")
         assertTrue(probe.contains("goto :flat_src"), "the probe does not jump to the shared installer")
+        assertTrue(probe.contains("instance-of v0, p1, Landroid/graphics/drawable/ColorDrawable;"), "the track replay is not keyed to a non-transparent source")
         // The classic gate still follows the probe and only layers continue to :family.
         assertTrue(apply.contains(":layer\n    instance-of v0, p1, Landroid/graphics/drawable/LayerDrawable;"), "the classic gate is missing after the probe")
         assertTrue(apply.contains("if-eqz v0, :flat\n    goto :family"), "non-layers do not escape the classic gate")

@@ -409,7 +409,7 @@ class E2eStructuralInvariantsTest {
         val probe = beforeLabel(apply, "layer")
         // The probe captures the sibling bar in v8 and lets the shared installer read it.
         assertTrue(probe.contains("move-result-object v8"), "the sibling bar is not kept")
-        assertTrue(probe.contains("if-eqz v8, :flat"), "a missing sibling does not fall back")
+        assertTrue(probe.contains("if-eqz v8, :probe_family"), "a missing sibling does not fall back to the layer walk")
         assertTrue(probe.contains("goto :flat_src"), "the probe does not jump to the installer")
         // The flat block hands host and line views to the geometry helper at install/reuse.
         val flat = beforeLabel(afterLabel(apply, "flat"), "family")
