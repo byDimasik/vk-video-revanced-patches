@@ -149,7 +149,7 @@ internal val requiredMethods = mapOf(
     SKIP_BUTTON_CLASS to listOf("show:2", "hide:1", "dp:2", "minWidth:2", "place:1", "textColor:0", "anchorOf:1", "follow:1", "onPage:1", "owns:1", "indexAt:1", "dbg:4"),
     SKIP_CLICK_CLASS to listOf("<init>:2", "onClick:1"),
     SKIP_LAYOUT_CLASS to listOf("<init>:1", "onLayoutChange:9", "watch:4"),
-    PLAYED_SECTIONS_CLASS to listOf("<init>:4", "draw:1", "drawSpans:0", "num:2", "setAlpha:1", "setColorFilter:1", "getOpacity:0", "onBoundsChange:1", "setSource:1", "bind:1"),
+    PLAYED_SECTIONS_CLASS to listOf("<init>:4", "draw:1", "drawSpans:0", "num:2", "setAlpha:1", "setColorFilter:1", "getOpacity:0", "onBoundsChange:1", "setSource:1", "bind:1", "clearCache:0"),
     SEEK_SECTIONS_CLASS to listOf("apply:2", "invalidate:0", "relayout:9", "resume:1", "rebind:1", "siblingBar:1", "barOwning:2", "attach:2", "wrapped:1"),
     SEEK_RELAYOUT_CLASS to listOf("<init>:0", "onLayoutChange:9"),
 )
@@ -165,7 +165,7 @@ internal val requiredFields = mapOf(
         "lastToastMs", "lastPosMs", "settleEndMs", "settleTicks", "stallTicks", "frozen",
         "lastChangeMs", "emptyUntil", "deadTicks", "chipTicks", "detached", "seenPos", "video",
     ),
-    PLAYED_SECTIONS_CLASS to listOf("strength", "track", "fractionEnd", "boundary"),
+    PLAYED_SECTIONS_CLASS to listOf("strength", "track", "fractionEnd", "boundary", "stamp"),
 )
 
 private fun categorySmali(): String = """
@@ -2601,6 +2601,18 @@ private fun skipEngineSmali(): String = """
         move-result-object v0
         if-eqz v0, :return
         iput-object v0, p1, $SKIP_STATE_CLASS->view:Landroid/view/View;
+        # A new build OWNS the surface its controller already carries (#123). After a player
+        # view recycle the previous video's state still resolves that very view through its
+        # own attachView, so without the hand-over owns() keeps letting it render and its
+        # stale chip comes back on the new, chapter-less video. attachView is only claimed
+        # on an attached view: owns() rejects a loose one, so a detached leftover must not
+        # take the surface. onViewAttached performs the same hand-over for the attach event;
+        # this is the video-change side of it.
+        invoke-virtual {v0}, Landroid/view/View;->isAttachedToWindow()Z
+        move-result v1
+        if-eqz v1, :return
+        iput-object v0, p1, $SKIP_STATE_CLASS->attachView:Landroid/view/View;
+        sput-object p1, $SKIP_ENGINE_CLASS->LAST_OWNER:$SKIP_STATE_CLASS;
 
         :return
         return-void
@@ -2694,6 +2706,10 @@ private fun playedSectionsSmali(): String = """
     .field private final round:Z
     .field private segments:$SEGMENT_ARRAY
     .field private duration:J
+    # Identity of the video the cached [segments] belong to (#123): a bar survives a player
+    # view recycle, so the bands must be dropped when the engine's live state names another
+    # video instead of repainting the previous one's intervals over the new timeline.
+    .field private stamp:Ljava/lang/Object;
     .field private target:Landroid/graphics/Canvas;
     .field private intervals:Ljava/util/List;
     .field private width:I
@@ -2868,6 +2884,18 @@ private fun playedSectionsSmali(): String = """
         .catch Ljava/lang/Exception; {:try_start .. :try_end} :broken
     .end method
 
+    # Drops the remembered bands. Called when the bar is about to draw for a different
+    # video than the one the cache was filled for (#123).
+    .method public clearCache()V
+        .registers 3
+
+        const/4 v0, 0x0
+        iput-object v0, p0, $PLAYED_SECTIONS_CLASS->segments:$SEGMENT_ARRAY
+        const-wide/16 v1, 0x0
+        iput-wide v1, p0, $PLAYED_SECTIONS_CLASS->duration:J
+        return-void
+    .end method
+
     .method private static num(Ljava/lang/reflect/Field;Ljava/lang/Object;)F
         .registers 4
 
@@ -3036,6 +3064,13 @@ private fun playedSectionsSmali(): String = """
         iput-wide v10, p0, $PLAYED_SECTIONS_CLASS;->duration:J
 
         :cached
+        # Stamp what the cache now belongs to: the live state's video, or nothing when there
+        # is no state (STOP recovery, the cache is kept deliberately) (#123).
+        if-eqz v2, :cached_book
+        iget-object v11, v2, $SKIP_STATE_CLASS->video:Lcom/vk/dto/common/VideoFile;
+        iput-object v11, p0, $PLAYED_SECTIONS_CLASS->stamp:Ljava/lang/Object;
+
+        :cached_book
         # A flat source has no interval fields to reflect: drawFlat reads the segments
         # directly (the engine state was just refreshed above).
         iget-boolean v0, p0, $PLAYED_SECTIONS_CLASS;->flat:Z
@@ -4056,6 +4091,20 @@ private fun seekbarSectionsSmali(): String = """
         check-cast v2, $PLAYED_SECTIONS_CLASS;
         monitor-exit v1
         if-eqz v2, :fresh
+        # A recycled bar can still hold the previous video's bands (#123). The engine's live
+        # state names the video this bar is about to draw for; a different identity drops the
+        # cache before the wrapper is reused. A null state is the STOP recovery path and keeps
+        # it on purpose (#89): there is nothing newer to compare against.
+        invoke-static {}, $SKIP_ENGINE_CLASS;->active()$SKIP_STATE_CLASS;
+        move-result-object v3
+        if-eqz v3, :stamp_keep
+        iget-object v3, v3, $SKIP_STATE_CLASS;->video:Lcom/vk/dto/common/VideoFile;
+        iget-object v0, v2, $PLAYED_SECTIONS_CLASS;->stamp:Ljava/lang/Object;
+        if-ne v3, v0, :stamp_keep
+        invoke-virtual {v2}, $PLAYED_SECTIONS_CLASS;->clearCache()V
+
+        :stamp_keep
+        iput-object v3, v2, $PLAYED_SECTIONS_CLASS;->stamp:Ljava/lang/Object;
         invoke-virtual {v2, p1}, $PLAYED_SECTIONS_CLASS;->setSource(Landroid/graphics/drawable/Drawable;)V
         invoke-static {v2, p0, p0}, $PLAYED_SECTIONS_CLASS;->geometry(Landroid/graphics/drawable/Drawable;Landroid/view/View;Landroid/view/View;)V
         invoke-virtual {p0, v2}, Landroid/widget/ProgressBar;->setProgressDrawable(Landroid/graphics/drawable/Drawable;)V

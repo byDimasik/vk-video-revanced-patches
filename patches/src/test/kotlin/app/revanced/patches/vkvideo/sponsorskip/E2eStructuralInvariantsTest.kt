@@ -823,4 +823,36 @@ class E2eStructuralInvariantsTest {
         assertTrue(Regex("""if-ge v1, v3, :done""").containsMatchIn(spans), "the loop bound is not size-1")
         assertTrue(spans.contains("if-lt v2, v3, :done"), "the two-boundary floor is inverted")
     }
+
+    // ---- #123 (a recycled surface must not keep the previous video's chip/bands) ----
+
+    @Test
+    fun `a new build claims the surface it stored`() {
+        val put = method(SKIP_ENGINE_CLASS, ".method private static put", "put()")
+        val attach = put.indexOf(smali("$SKIP_STATE_CLASS;->attachView:Landroid/view/View;"))
+        assertTrue(attach > 0, "put never claims an attach view, so a recycled surface stays with the old state")
+        assertTrue(put.contains(smali("$SKIP_ENGINE_CLASS;->LAST_OWNER:$SKIP_STATE_CLASS")), "put does not publish the new build as the owner")
+        val guard = put.indexOf("->isAttachedToWindow()Z")
+        assertTrue(guard in 0 until attach, "put claims a detached view")
+        assertTrue(Regex("""if-eqz v\d+, :\w+""").containsMatchIn(put.substring(guard)), "the attached guard does not branch away")
+    }
+
+    @Test
+    fun `a reused bar wrapper drops the previous video's bands`() {
+        val attach = method(SEEK_SECTIONS_CLASS, ".method private static attach", "attach()")
+        val live = attach.indexOf(smali("$SKIP_ENGINE_CLASS;->active()$SKIP_STATE_CLASS;"))
+        val cmp = attach.indexOf(smali("$PLAYED_SECTIONS_CLASS;->stamp:Ljava/lang/Object;"))
+        val clear = attach.indexOf(smali("$PLAYED_SECTIONS_CLASS;->clearCache()V"))
+        assertTrue(live in 0 until cmp, "attach reuses a cached wrapper without reading the live state")
+        assertTrue(cmp in 0 until clear, "the cached wrapper is reused without the video identity check")
+        assertTrue(Regex("""if-ne v\d+, v\d+, :\w+""").containsMatchIn(attach.substring(cmp)), "the identity check does not keep the same-video cache")
+    }
+
+    @Test
+    fun `draw records the video its band cache belongs to`() {
+        val draw = method(PLAYED_SECTIONS_CLASS, ".method public draw", "draw()")
+        val adopt = draw.indexOf(smali("$PLAYED_SECTIONS_CLASS;->segments:$SEGMENT_ARRAY"))
+        val stamp = draw.indexOf(smali("$PLAYED_SECTIONS_CLASS;->stamp:Ljava/lang/Object;"))
+        assertTrue(adopt > 0 && stamp > adopt, "draw fills the cache without stamping its video")
+    }
 }
