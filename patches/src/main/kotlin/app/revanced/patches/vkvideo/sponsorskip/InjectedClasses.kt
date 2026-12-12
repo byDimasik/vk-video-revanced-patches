@@ -3676,7 +3676,8 @@ private fun seekbarSectionsSmali(): String = """
         # before falling back to the first ProgressBar in the subtree.
         invoke-static {p0}, $SEEK_SECTIONS_CLASS;->wrapped(Landroid/view/View;)Landroid/widget/ProgressBar;
         move-result-object v1
-        if-eqz v1, :have_bar
+        # if-nez: a live wrapped bar (nonzero) is kept; null falls through to findBar.
+        if-nez v1, :have_bar
         # Attach events carry the player surface, not the bar: walk down to the bar.
         const/16 v0, 0x8
         invoke-static {p0, v0}, $SKIP_ENGINE_CLASS;->findBar(Landroid/view/View;I)Landroid/widget/ProgressBar;
@@ -3692,6 +3693,8 @@ private fun seekbarSectionsSmali(): String = """
         # Only an attached bar can take the layer: a detached one would install the overlay
         # on a drawable nobody is drawing (#89).
         if-eqz v0, :return
+        # The register is View-typed on the direct path; cast before the ProgressBar invoke.
+        check-cast p0, Landroid/widget/ProgressBar;
         invoke-virtual {p0}, Landroid/widget/ProgressBar;->getProgressDrawable()Landroid/graphics/drawable/Drawable;
         move-result-object v1
         invoke-static {p0, v1}, $SEEK_SECTIONS_CLASS;->apply(Landroid/view/View;Landroid/graphics/drawable/Drawable;)V
@@ -3811,11 +3814,13 @@ private fun seekbarSectionsSmali(): String = """
 
         if-eqz p0, :null
         instance-of v0, p0, Landroid/widget/ProgressBar;
-        if-nez v0, :deep
+        # if-eqz: a zero (not a bar) descends; a bar falls through to the identity test.
+        if-eqz v0, :deep
+        check-cast p0, Landroid/widget/ProgressBar;
         invoke-virtual {p0}, Landroid/widget/ProgressBar;->getProgressDrawable()Landroid/graphics/drawable/Drawable;
         move-result-object v1
-        if-eq v1, p1, :deep
-        check-cast p0, Landroid/widget/ProgressBar;
+        # if-ne: a different drawable keeps descending; only the owner is returned.
+        if-ne v1, p1, :deep
         return-object p0
 
         :deep
@@ -3852,12 +3857,13 @@ private fun seekbarSectionsSmali(): String = """
 
         if-eqz p0, :null
         instance-of v0, p0, Landroid/widget/ProgressBar;
-        if-nez v0, :deep
+        if-eqz v0, :deep
+        check-cast p0, Landroid/widget/ProgressBar;
         invoke-virtual {p0}, Landroid/widget/ProgressBar;->getProgressDrawable()Landroid/graphics/drawable/Drawable;
         move-result-object v1
         instance-of v0, v1, $PLAYED_SECTIONS_CLASS;
+        # if-eqz: a zero (not our wrapper, or no drawable) descends.
         if-eqz v0, :deep
-        check-cast p0, Landroid/widget/ProgressBar;
         return-object p0
 
         :deep

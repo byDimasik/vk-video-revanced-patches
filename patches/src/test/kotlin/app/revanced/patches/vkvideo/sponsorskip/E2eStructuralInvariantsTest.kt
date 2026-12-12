@@ -370,12 +370,28 @@ class E2eStructuralInvariantsTest {
     @Test
     fun `the owning-bar resolver matches the drawable by identity`() {
         val owning = method(SEEK_SECTIONS_CLASS, ".method private static barOwning", "barOwning()")
-        // Equality, not inequality: every other sibling ProgressBar carries a different
-        // drawable, and `if-ne` would answer the first bar that does NOT own the source.
-        assertTrue(Regex("""instance-of v\d+, p0, Landroid/widget/ProgressBar;\s+if-nez v\d+, :deep""").containsMatchIn(owning), "the bar check does not descend on a non-bar")
-        assertTrue(Regex("""getProgressDrawable\(\)Landroid/graphics/drawable/Drawable;\s+move-result-object v\d+\s+if-eq v\d+, p1, :deep""").containsMatchIn(owning), "the drawable identity is not the match key")
+        // Descend on a non-bar (if-eqz, zero match) and on a non-owner (if-ne):
+        // equality must keep the view, inequality descends.
+        assertTrue(Regex("""(?s)instance-of v\d+, p0, Landroid/widget/ProgressBar;.*?if-eqz v\d+, :deep""").containsMatchIn(owning), "the bar check does not descend on a non-bar")
+        assertTrue(Regex("""(?s)getProgressDrawable\(\)Landroid/graphics/drawable/Drawable;.*?if-ne v\d+, p1, :deep""").containsMatchIn(owning), "the drawable identity is not the match key")
+        // The invoke on a View-typed register needs a ProgressBar cast first (verifier).
+        assertTrue(Regex("""(?s)check-cast p0, Landroid/widget/ProgressBar;.*?getProgressDrawable""").containsMatchIn(owning), "the drawable is invoked on an uncast View")
         assertTrue(owning.contains("check-cast p0, Landroid/widget/ProgressBar;"), "the matching view is not returned as a bar")
         assertTrue(owning.contains("getChildAt(I)Landroid/view/View;"), "the tree is not walked")
+    }
+
+    @Test
+    fun `a relayout resolves the already-wrapped bar with the right polarity`() {
+        val rebind = method(SEEK_SECTIONS_CLASS, ".method public static rebind", "rebind()")
+        assertTrue(
+            Regex("""(?s)wrapped\(Landroid/view/View;\)Landroid/widget/ProgressBar;.*?if-nez v\d+, :have_bar""").containsMatchIn(rebind),
+            "a live wrapper is not followed (if-nez: nonzero result keeps it)",
+        )
+        assertTrue(
+            rebind.indexOf("findBar(Landroid/view/View;I)") > rebind.indexOf("wrapped(Landroid/view/View;)"),
+            "findBar is tried before the wrapper",
+        )
+        assertTrue(rebind.substringAfter(":have_bar").contains("move-object p0, v1"), "the resolved bar is not adopted")
     }
 
     @Test
