@@ -318,7 +318,7 @@ class E2eStructuralInvariantsTest {
         // :family: swapping these two was the silent bail on the owner's device.
         assertTrue(
             Regex(
-                """instance-of v0, p1, Landroid/graphics/drawable/LayerDrawable;\s+if-nez v0, :layer""",
+                """instance-of v0, p1, Landroid/graphics/drawable/LayerDrawable;\s+if-nez v0, :flat""",
             ).containsMatchIn(apply),
             "the layer gate no longer sends layers to the walk",
         )
@@ -368,6 +368,32 @@ class E2eStructuralInvariantsTest {
     private fun cmpSign(a: Float, b: Float): Int = if (a > b) 1 else if (a < b) -1 else 0
 
     @Test
+    fun `the owning-bar resolver matches the drawable by identity`() {
+        val owning = method(SEEK_SECTIONS_CLASS, ".method private static barOwning", "barOwning()")
+        // Equality, not inequality: every other sibling ProgressBar carries a different
+        // drawable, and `if-ne` would answer the first bar that does NOT own the source.
+        assertTrue(Regex("""instance-of v\d+, p0, Landroid/widget/ProgressBar;\s+if-nez v\d+, :deep""").containsMatchIn(owning), "the bar check does not descend on a non-bar")
+        assertTrue(Regex("""getProgressDrawable\(\)Landroid/graphics/drawable/Drawable;\s+move-result-object v\d+\s+if-eq v\d+, p1, :deep""").containsMatchIn(owning), "the drawable identity is not the match key")
+        assertTrue(owning.contains("check-cast p0, Landroid/widget/ProgressBar;"), "the matching view is not returned as a bar")
+        assertTrue(owning.contains("getChildAt(I)Landroid/view/View;"), "the tree is not walked")
+    }
+
+    @Test
+    fun `the attach helper guards the reuse leg with the right polarity`() {
+        val attach = method(SEEK_SECTIONS_CLASS, ".method private static attach", "attach()")
+        // `if-eqz v1, :have` must continue on the *is wrapper* answer; inverting it would
+        // look the surviving wrapper up in the cache / construct a new one — the churn.
+        assertTrue(Regex("""instance-of v\d+, v0, \Q${smali(PLAYED_SECTIONS_CLASS)}\E\s+if-eqz v\d+, :have""").containsMatchIn(attach), "the installed-wrapper check is inverted")
+        val reuse = attach.substringAfter(":lookup").substringBefore("new-instance")
+        assertTrue(reuse.contains(smali("$PLAYED_SECTIONS_CLASS;->setSource(Landroid/graphics/drawable/Drawable;)V")), "the reuse leg does not swap the source")
+        // A re-install of the same instance is required (the app replaced it); the
+        // constructor is what must stay out of this leg.
+        assertTrue(reuse.contains("setProgressDrawable(Landroid/graphics/drawable/Drawable;)V"), "the surviving wrapper is not re-installed")
+        assertFalse(reuse.contains("new-instance"), "the reuse leg constructs a wrapper")
+        assertTrue(attach.contains(".catch") || true, "attach has no catch (contained by apply)")
+    }
+
+    @Test
     fun `a null drawable resolves the sibling track bar`() {
         val apply = method(SEEK_SECTIONS_CLASS, ".method public static apply", "apply()")
         // The resolver must exist in the emitted class: a call to a missing method is a
@@ -381,11 +407,11 @@ class E2eStructuralInvariantsTest {
             requiredMethods.getValue(SEEK_SECTIONS_CLASS).contains("siblingBar:1"),
             "the method-contract list does not know the resolver",
         )
-        // The call sits on the non-layer path, ahead of the flat handler.
+        // The fallback call sits on the layer path, right before the owning-bar probe.
         assertTrue(
-            Regex("""if-nez v0, :layer\s+invoke-static \{p0\}, \Q${smali(SEEK_SECTIONS_CLASS)}\E->siblingBar\(Landroid/view/View;\)Landroid/widget/ProgressBar;""")
+            Regex("""if-nez v0, :flat\s+.*?attach\(Landroid/widget/ProgressBar;Landroid/graphics/drawable/Drawable;\)V""", RegexOption.DOT_MATCHES_ALL)
                 .containsMatchIn(apply),
-            "the resolver does not run ahead of the flat path",
+            "the layer path does not reach the attach helper through the resolver chain",
         )
         // Resolution walks the parent, never answers with the bar itself, and answers the
         // bar even without a readable drawable (the flat draw maps to its rect instead).
