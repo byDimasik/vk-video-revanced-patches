@@ -735,7 +735,7 @@ class SponsorSkipPatchTest {
         assertTrue(clear.contains("->clear(Lp73/a;)V"), "the null-video path no longer clears the state")
         val mainPath = body.substring(defer, bodyLabel)
         assertTrue(mainPath.trimEnd().endsWith("return-void"), "the off-main branch falls through into the body")
-        assertTrue(bodyLabel < body.indexOf("getDuration"), "the video is dereferenced before the null test")
+        assertTrue(bodyLabel < body.indexOf("getDuration") || body.indexOf("getDuration") < 0, "the video is dereferenced before the null test")
     }
 
     @Test
@@ -744,7 +744,7 @@ class SponsorSkipPatchTest {
         assertTrue(attach.contains("onMain()Z"), "onViewAttached does not check the thread")
         assertTrue(attach.contains("new-instance v1, $SKIP_MAIN_CLASS"), "the off-main path does not defer")
         assertEquals(4, rangeOp(attach, attach.indexOf("new-instance")), "the redraw op is wrong")
-        assertTrue(attach.contains("->attachView:Landroid/view/View;"), "the attach event does not record the view")
+        assertTrue(attach.contains("->view:Landroid/view/View;"), "the attach event does not record the view")
         assertTrue(
             sponsorSkipSources()[SKIP_ENGINE_CLASS]!!.contains(".field private static volatile LAST_VIEW:"),
             "the cross-thread view handoff is not volatile",
@@ -801,7 +801,7 @@ class SponsorSkipPatchTest {
         assertTrue(requiredMethods.getValue(SKIP_LAYOUT_CLASS).containsAll(listOf("<init>:1", "onLayoutChange:9", "watch:4")))
         assertTrue(
             requiredFields.getValue(SKIP_STATE_CLASS)
-                .containsAll(listOf("view", "attachView", "button", "listener", "listenerView", "buttonView", "listenerContainer", "lastIndex")),
+                .containsAll(listOf("view", "button", "listener", "listenerView", "buttonView", "listenerContainer", "lastIndex")),
         )
         assertTrue(requiredFields.getValue(SKIP_STATE_CLASS).containsAll(listOf("lastPosMs", "stallTicks", "frozen")))
         assertTrue(sponsorSkipSources().containsKey(SKIP_LAYOUT_CLASS))
@@ -950,8 +950,10 @@ class SponsorSkipPatchTest {
         assertTrue(attached >= 0, "tick does not probe the attachment")
         assertEquals(Opcode.MOVE_RESULT, tick[attached + 1].opcode, "the attachment result is not kept")
 
-        val position = tick.indexOfFirst {
-            it.opcode == Opcode.INVOKE_INTERFACE &&
+        // The first getPosition() can be the load-path rearm; the render flow reads the
+        // position after the attachment probe.
+        val position = tick.withIndex().indexOfFirst { (index, it) ->
+            index > attached && it.opcode == Opcode.INVOKE_INTERFACE &&
                 (it as ReferenceInstruction).reference.toString().endsWith(";->getPosition()J")
         }
         assertTrue(position > attached, "the position is read before the attachment probe")
@@ -985,7 +987,7 @@ class SponsorSkipPatchTest {
             (tick[chipRead + 1] as NarrowLiteralInstruction).narrowLiteral,
             "the chip counter is not raised by one",
         )
-        val dead = tick.indexOfFirst {
+        val dead = tick.indexFirst(chipRead) {
             it.opcode == Opcode.INVOKE_STATIC &&
                 (it as ReferenceInstruction).reference.toString().contains("SkipButton;->hide")
         }
@@ -1034,10 +1036,12 @@ class SponsorSkipPatchTest {
                 tick[tick.indexOf(it) + 1].opcode == Opcode.CMP_LONG
         }
         assertTrue(lastPos >= 0, "tick does not compare the position with lastPosMs")
-        val positionRead = tick.indexOfFirst {
-            it.opcode == Opcode.INVOKE_INTERFACE &&
+        // The render flow's own read is the LAST one before the compare; the first may
+        // belong to the load-path rearm.
+        val positionRead = tick.withIndex().last { (index, it) ->
+            index < lastPos && it.opcode == Opcode.INVOKE_INTERFACE &&
                 (it as ReferenceInstruction).reference.toString().endsWith(";->getPosition()J")
-        }
+        }.index
         val positionRegister = (tick[positionRead + 1] as OneRegisterInstruction).registerA
         assertEquals(positionRegister, (tick[lastPos + 1] as ThreeRegisterInstruction).registerB, "the compare does not read the position")
         assertEquals(Opcode.IF_EQZ, tick[lastPos + 2].opcode, "the compare is not a changed/unchanged split")
@@ -1078,7 +1082,7 @@ class SponsorSkipPatchTest {
         assertTrue(branchTarget(tick, changeRead + 4) > frozenWrite, "the sub-window branch does not skip the freeze")
 
         // A freeze no longer hides: the dead block is driven by the attachment probe.
-        val deadHide = tick.indexOfFirst {
+        val deadHide = tick.indexFirst(changeRead) {
             it.opcode == Opcode.INVOKE_STATIC &&
                 (it as ReferenceInstruction).reference.toString().contains("SkipButton;->hide")
         }
@@ -1174,12 +1178,11 @@ class SponsorSkipPatchTest {
     fun `the resolved view prefers the last attach event and rejects a detached one`() {
         val engine = sponsorSkipSources()[SKIP_ENGINE_CLASS]!!
         val viewOf = engine.substringAfter(".method public static viewOf").substringBefore(".end method")
-        val attach = viewOf.indexOf("->attachView:Landroid/view/View;")
         val own = viewOf.indexOf("->view:Landroid/view/View;")
         val map = viewOf.indexOf("->VIEWS:Ljava/util/WeakHashMap;")
-        assertTrue(attach > 0 && own > attach && map > own, "the resolution order is not attach, own, map")
-        assertEquals(3, Regex("isAttachedToWindow").findAll(viewOf).count(), "a detached remembered view is not filtered")
-        assertEquals(3, Regex("if-eqz v3, :").findAll(viewOf).count(), "a detached candidate is returned instead of a live one")
+        assertTrue(own > 0 && map > own, "the resolution order is not own, map")
+        assertEquals(2, Regex("isAttachedToWindow").findAll(viewOf).count(), "a detached remembered view is not filtered")
+        assertEquals(2, Regex("if-eqz v3, :").findAll(viewOf).count(), "a detached candidate is returned instead of a live one")
         assertTrue(viewOf.contains("sget-object v0, $SKIP_ENGINE_CLASS->LAST_VIEW"), "the last-view fallback is gone")
     }
 

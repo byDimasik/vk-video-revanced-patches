@@ -142,30 +142,30 @@ internal val requiredMethods = mapOf(
     SKIP_ENGINE_CLASS to listOf(
         "onVideoChanged:2", "onViewAttached:2", "onRelease:1", "tick:1", "onSeek:2", "skip:3",
         "rememberView:2", "viewOf:1", "redraw:1", "stateOf:1", "put:2", "clear:1", "stop:1", "active:0", "rearm:2",
-        "reload:1", "rememberVideo:2", "videoOf:1", "truthVideo:2", "postVideo:2", "rememberBar:1", "findBar:2", "track:1", "revive:0", "onMain:0", "mainHandler:0", "postMain:1", "trace:2", "log:1", "logInt:2",
-        "pairAlive:2", "videoAlive:2", "attachedTo:1", "stale:2", "surfaceOf:1",
+        "rememberVideo:2", "videoOf:1", "truthVideo:2", "postVideo:2", "rememberBar:1", "findBar:2", "track:1", "revive:0", "onMain:0", "mainHandler:0", "postMain:1", "trace:2", "log:1", "logInt:2",
+        "attachedTo:1", "stale:2", "surfaceOf:1", "current:1", "vidKey:1", "segmentsFor:1", "usesFor:1",
     ),
     SKIP_MAIN_CLASS to listOf("<init>:5", "run:0"),
     SKIP_BUTTON_CLASS to listOf("show:2", "hide:1", "dp:2", "minWidth:2", "place:1", "textColor:0", "anchorOf:1", "follow:1", "onPage:1", "owns:1", "indexAt:1", "dbg:4"),
     SKIP_CLICK_CLASS to listOf("<init>:2", "onClick:1"),
     SKIP_LAYOUT_CLASS to listOf("<init>:1", "onLayoutChange:9", "watch:4"),
-    PLAYED_SECTIONS_CLASS to listOf("<init>:4", "draw:1", "drawSpans:0", "num:2", "setAlpha:1", "setColorFilter:1", "getOpacity:0", "onBoundsChange:1", "setSource:1", "bind:1"),
+    PLAYED_SECTIONS_CLASS to listOf("<init>:4", "draw:1", "drawSpans:0", "num:2", "setAlpha:1", "setColorFilter:1", "getOpacity:0", "onBoundsChange:1", "setSource:1", "bind:1", "clearCache:0"),
     SEEK_SECTIONS_CLASS to listOf("apply:2", "invalidate:0", "relayout:9", "resume:1", "rebind:1", "siblingBar:1", "barOwning:2", "attach:2", "wrapped:1"),
     SEEK_RELAYOUT_CLASS to listOf("<init>:0", "onLayoutChange:9"),
 )
 
 /** Added fields that a stale generation of the class can miss; methods alone do not catch them. */
 internal val requiredFields = mapOf(
-    SKIP_ENGINE_CLASS to listOf("MAIN", "VIDEOS", "BAR"),
+    SKIP_ENGINE_CLASS to listOf("MAIN", "VIDEOS", "BAR", "SEGS", "USED", "EMPTY"),
     SEEK_SECTIONS_CLASS to listOf("CACHE"),
-    SKIP_MAIN_CLASS to listOf("op", "state", "controller", "video", "target"),
+    SKIP_MAIN_CLASS to listOf("op", "state", "controller", "video", "target", "pos"),
     SKIP_STATE_CLASS to listOf(
-        "view", "attachView", "button", "listener", "listenerView", "buttonView", "listenerContainer",
+        "view", "button", "listener", "listenerView", "buttonView", "listenerContainer",
         "anchor", "bar", "anchorX", "anchorY", "lastIndex",
         "lastToastMs", "lastPosMs", "settleEndMs", "settleTicks", "stallTicks", "frozen",
-        "lastChangeMs", "emptyUntil", "deadTicks", "chipTicks", "detached", "seenPos", "video",
+        "lastChangeMs", "emptyUntil", "loadTried", "deadTicks", "chipTicks", "detached", "seenPos", "video",
     ),
-    PLAYED_SECTIONS_CLASS to listOf("strength", "track", "fractionEnd", "boundary"),
+    PLAYED_SECTIONS_CLASS to listOf("strength", "track", "fractionEnd", "boundary", "scale", "thickHost"),
 )
 
 private fun categorySmali(): String = """
@@ -746,7 +746,6 @@ private fun skipStateSmali(): String = """
     .field public tick:Ljava/lang/Runnable;
     .field public button:Landroid/widget/TextView;
     .field public view:Landroid/view/View;
-    .field public attachView:Landroid/view/View;
     .field public listener:Landroid/view/View${'$'}OnLayoutChangeListener;
     .field public listenerView:Landroid/view/View;
     .field public buttonView:Landroid/view/View;
@@ -762,12 +761,16 @@ private fun skipStateSmali(): String = """
     .field public settleTicks:I
     .field public lastChangeMs:J
     .field public emptyUntil:J
+    # Whether this state ever attempted a segment read: the emptyUntil deadline bounds
+    # retries, but the FIRST attempt must run even when the tick is late (#124 round 2).
+    .field public loadTried:Z
     .field public stallTicks:I
     .field public deadTicks:I
     .field public chipTicks:I
     .field public detached:Z
     .field public frozen:Z
     .field public seenPos:Z
+    # The controller's live video, refreshed by every tick; never an identity anchor.
     .field public video:Lcom/vk/dto/common/VideoFile;
 
     .method public constructor <init>(Lp73/a;$SEGMENT_ARRAY[ZLandroid/os/Handler;Ljava/lang/Runnable;)V
@@ -814,7 +817,8 @@ private fun skipTickSmali(): String = """
     .end method
 
     .method public run()V
-        .registers 1
+        # p0 is the only register with .registers 1; the state read would land in it (#124).
+        .registers 2
 
         iget-object v0, p0, $SKIP_TICK_CLASS->state:$SKIP_STATE_CLASS;
         invoke-static {v0}, $SKIP_ENGINE_CLASS->tick($SKIP_STATE_CLASS;)V
@@ -836,6 +840,8 @@ private fun skipMainSmali(): String = """
     .field private final controller:Lp73/a;
     .field private final video:Lcom/vk/dto/common/VideoFile;
     .field private final target:Landroid/view/View;
+    # Seek target carried across the main-thread hop; 0 for every other op.
+    .field private pos:J
 
     .method public constructor <init>(I$SKIP_STATE_CLASS;Lp73/a;Lcom/vk/dto/common/VideoFile;Landroid/view/View;)V
         .registers 6
@@ -878,7 +884,6 @@ private fun skipMainSmali(): String = """
         const/4 v0, 0x0
         iput-object v0, v1, $SKIP_STATE_CLASS->button:Landroid/widget/TextView;
         iput-object v0, v1, $SKIP_STATE_CLASS->view:Landroid/view/View;
-        iput-object v0, v1, $SKIP_STATE_CLASS->attachView:Landroid/view/View;
 
         :return
         return-void
@@ -896,7 +901,7 @@ private fun skipMainSmali(): String = """
 
         :op2
         const/4 v1, 0x0
-        const-wide/16 v2, 0x0
+        iget-wide v2, p0, $SKIP_MAIN_CLASS->pos:J
         invoke-static {v1, v2, v3}, $SKIP_ENGINE_CLASS->onSeek(Ljava/lang/Object;J)V
         return-void
 
@@ -928,7 +933,12 @@ private fun skipEngineSmali(): String = """
     .field private static final MAIN:Landroid/os/Handler;
     .field private static volatile LAST_VIEW:Landroid/view/View;
     .field private static ACTIVE:$SKIP_STATE_CLASS;
-    .field private static LAST_OWNER:$SKIP_STATE_CLASS;
+    # Segments are keyed by video identity (owner id + video id), not held by a state
+    # or a surface: every tick resolves its controller's live video and looks the
+    # segments up, so nothing stale can survive a video change or a recycled view.
+    .field private static final SEGS:Ljava/util/HashMap;
+    .field private static final USED:Ljava/util/HashMap;
+    .field public static final EMPTY:$SEGMENT_ARRAY
 
     .method static constructor <clinit>()V
         .registers 2
@@ -947,6 +957,15 @@ private fun skipEngineSmali(): String = """
         new-instance v0, Ljava/util/WeakHashMap;
         invoke-direct {v0}, Ljava/util/WeakHashMap;-><init>()V
         sput-object v0, $SKIP_ENGINE_CLASS->VIDEOS:Ljava/util/WeakHashMap;
+        new-instance v0, Ljava/util/HashMap;
+        invoke-direct {v0}, Ljava/util/HashMap;-><init>()V
+        sput-object v0, $SKIP_ENGINE_CLASS->SEGS:Ljava/util/HashMap;
+        new-instance v0, Ljava/util/HashMap;
+        invoke-direct {v0}, Ljava/util/HashMap;-><init>()V
+        sput-object v0, $SKIP_ENGINE_CLASS->USED:Ljava/util/HashMap;
+        const/4 v0, 0x0
+        new-array v0, v0, [$SEGMENT_CLASS
+        sput-object v0, $SKIP_ENGINE_CLASS->EMPTY:$SEGMENT_ARRAY
         return-void
     .end method
 
@@ -1225,88 +1244,17 @@ private fun skipEngineSmali(): String = """
         invoke-static {v10}, $SKIP_ENGINE_CLASS;->log(Ljava/lang/String;)V
         const-string v10, "enabled"
         invoke-static {v10}, $SKIP_ENGINE_CLASS;->log(Ljava/lang/String;)V
-        invoke-interface {v1}, Lcom/vk/dto/common/VideoFile;->getDuration()I
-        move-result v3
-        new-instance v10, Ljava/lang/StringBuilder;
-        const-string v11, "dur="
-        invoke-direct {v10, v11}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
-        invoke-virtual {v10, v3}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
-        invoke-virtual {v10}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
-        move-result-object v10
-        invoke-static {v10}, $SKIP_ENGINE_CLASS;->log(Ljava/lang/String;)V
-        invoke-interface {v1}, Lcom/vk/dto/common/VideoFile;->k3()Ljava/util/List;
-        move-result-object v10
-        new-instance v11, Ljava/lang/StringBuilder;
-        const-string v12, "episodes="
-        invoke-direct {v11, v12}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
-        invoke-virtual {v11, v10}, Ljava/lang/StringBuilder;->append(Ljava/lang/Object;)Ljava/lang/StringBuilder;
-        invoke-virtual {v11}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
-        move-result-object v11
-        invoke-static {v11}, $SKIP_ENGINE_CLASS;->log(Ljava/lang/String;)V
-        int-to-long v3, v3
-        const-wide/16 v6, 0x3e8
-        mul-long/2addr v3, v6
-        invoke-static {v1, v3, v4}, $EPISODES_CLASS;->read(Lcom/vk/dto/common/VideoFile;J)$SEGMENT_ARRAY
-        move-result-object v5
-        array-length v6, v5
-        new-instance v10, Ljava/lang/StringBuilder;
-        const-string v11, "segments="
-        invoke-direct {v10, v11}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
-        invoke-virtual {v10, v6}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
-        invoke-virtual {v10}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
-        move-result-object v10
-        invoke-static {v10}, $SKIP_ENGINE_CLASS;->log(Ljava/lang/String;)V
-        invoke-interface {v1}, Lcom/vk/dto/common/VideoFile;->P0()Lcom/vk/dto/common/id/UserId;
-        move-result-object v7
-        if-eqz v7, :clear
-        invoke-virtual {v7}, Lcom/vk/dto/common/id/UserId;->c()J
-        move-result-wide v8
-
-        const/4 v2, 0x0
-        const/4 v1, 0x0
-        const/4 v11, 0x0
-
-        :classify
-        if-ge v11, v6, :classified
-        aget-object v7, v5, v11
-        iget-object v10, v7, $SEGMENT_CLASS->name:Ljava/lang/String;
-        iget-wide v12, v7, $SEGMENT_CLASS->startMs:J
-        iget-wide v14, v7, $SEGMENT_CLASS->endMs:J
-        invoke-static/range {v8 .. v15}, $RULES_CLASS;->classify(JLjava/lang/String;IJJ)I
-        move-result v10
-        if-ltz v10, :next
-        iput v10, v7, $SEGMENT_CLASS->category:I
-        add-int/lit8 v2, v2, 0x1
-        invoke-static {v10}, $BEHAVIOR_STORE_CLASS;->getBehavior(I)I
-        move-result v7
-        const/4 v14, 0x2
-        if-eq v7, v14, :next
-        const/4 v1, 0x1
-
-        :next
-        add-int/lit8 v11, v11, 0x1
-        goto :classify
-
-        :classified
-        new-instance v10, Ljava/lang/StringBuilder;
-        const-string v11, "kept="
-        invoke-direct {v10, v11}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
-        invoke-virtual {v10, v2}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
-        const-string v11, " enabled="
-        invoke-virtual {v10, v11}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-        invoke-virtual {v10, v1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
-        invoke-virtual {v10}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
-        move-result-object v10
-        invoke-static {v10}, $SKIP_ENGINE_CLASS;->log(Ljava/lang/String;)V
-
+        # Segments are not built here: every tick resolves them from the controller's
+        # live video id. This state starts empty and fills on its first tick.
         new-instance v2, Landroid/os/Handler;
         invoke-static {}, Landroid/os/Looper;->getMainLooper()Landroid/os/Looper;
         move-result-object v3
         invoke-direct {v2, v3}, Landroid/os/Handler;-><init>(Landroid/os/Looper;)V
-        new-array v3, v6, [Z
+        const/4 v3, 0x0
+        new-array v3, v3, [Z
         new-instance v10, $SKIP_STATE_CLASS;
         move-object v11, v0
-        move-object v12, v5
+        sget-object v12, $SKIP_ENGINE_CLASS->EMPTY:$SEGMENT_ARRAY
         move-object v13, v3
         move-object v14, v2
         const/4 v15, 0x0
@@ -1361,7 +1309,7 @@ private fun skipEngineSmali(): String = """
     .end method
 
     .method public static onViewAttached(Lp73/a;Landroid/view/View;)V
-        .registers 7
+        .registers 14
         .param p0, "controller"
         .param p1, "view"
 
@@ -1371,9 +1319,9 @@ private fun skipEngineSmali(): String = """
         move-result-object v0
         invoke-static {p0, p1}, $SKIP_ENGINE_CLASS;->rememberView(Lp73/a;Landroid/view/View;)V
         if-eqz v0, :rebuild
-        iput-object p1, v0, $SKIP_STATE_CLASS->attachView:Landroid/view/View;
+        # No owner to publish: the next tick recomputes ownership from the ACTIVE
+        # controller. The attach only records the surface and folds now.
         iput-object p1, v0, $SKIP_STATE_CLASS->view:Landroid/view/View;
-        sput-object v0, $SKIP_ENGINE_CLASS->LAST_OWNER:$SKIP_STATE_CLASS;
         # The attach event is the fold trigger: re-parent and re-measure right here,
         # not on the next 250ms tick, so a mini hand-off cannot lose the race to the
         # stale surface the previous tick remembered.
@@ -1410,9 +1358,7 @@ private fun skipEngineSmali(): String = """
         invoke-static {p0}, $SKIP_ENGINE_CLASS;->stateOf(Lp73/a;)$SKIP_STATE_CLASS;
         move-result-object v0
         if-eqz v0, :rebuild_post
-        iput-object p1, v0, $SKIP_STATE_CLASS->attachView:Landroid/view/View;
         iput-object p1, v0, $SKIP_STATE_CLASS->view:Landroid/view/View;
-        sput-object v0, $SKIP_ENGINE_CLASS->LAST_OWNER:$SKIP_STATE_CLASS;
 
         :rebuild_post
         new-instance v1, $SKIP_MAIN_CLASS;
@@ -1439,11 +1385,22 @@ private fun skipEngineSmali(): String = """
         # chip over the owner's (#99).
         invoke-static {p0}, $SKIP_BUTTON_CLASS;->owns($SKIP_STATE_CLASS;)Z
         move-result v2
-        if-eqz v2, :owner
+        # if-nez is "nonzero", i.e. the owner: it renders, a non-owner falls through to the
+        # hide. `if-eqz` here reversed the gate and hid exactly the owning state (#124).
+        if-nez v2, :owner
         invoke-static {p0}, $SKIP_BUTTON_CLASS;->hide($SKIP_STATE_CLASS;)V
         return-void
 
         :owner
+        # A disabled feature must not show a chip on a late attach: evaluate() also checks
+        # this, but only on the next tick.
+        invoke-static {}, $BEHAVIOR_STORE_CLASS;->isEnabled()Z
+        move-result v1
+        if-nez v1, :enabled
+        invoke-static {p0}, $SKIP_BUTTON_CLASS;->hide($SKIP_STATE_CLASS;)V
+        return-void
+
+        :enabled
         # Re-derive the label from the PLAYER's current position, not from lastIndex: a
         # resume (lock/unlock) rebuilds the state with lastIndex 0 and the first segment
         # text would flash until the next tick repositioned it (#99). Without a live
@@ -1642,32 +1599,169 @@ private fun skipEngineSmali(): String = """
         return-object p1
     .end method
 
-    # Whether [video] is still the controller's live video. Identity, not equals():
-    # onVideoChanged stores the very object the hand-off put into the controller field.
-    # A null on either side cannot be judged and reads as alive (#103).
-    .method private static pairAlive(Lp73/a;Lcom/vk/dto/common/VideoFile;)Z
-        .registers 4
+    # Identity of a video: owner id in the high half, video id in the low half. The
+    # pair survives a fresh VideoFile instance for the same video; the instance
+    # identity does not.
+    .method private static vidKey(Lcom/vk/dto/common/VideoFile;)J
+        .registers 8
 
-        if-eqz p1, :yes
-        if-eqz p0, :yes
-        check-cast p0, Lcom/vk/libvideo/autoplay/VideoAutoPlay;
-        iget-object v0, p0, Lcom/vk/libvideo/autoplay/VideoAutoPlay;->B:Lcom/vk/dto/common/VideoFile;
-        if-eqz v0, :yes
-        if-eq v0, p1, :yes
-        const/4 v0, 0x0
-        return v0
+        const-wide/16 v0, 0x0
+        if-eqz p0, :return
+        invoke-interface {p0}, Lcom/vk/dto/common/VideoFile;->l0()I
+        move-result v2
+        int-to-long v2, v2
+        # 0xffffffff is the int -1 to smali and const-wide/16 sign-extends it, so the
+        # AND would clear nothing: spell the 64-bit mask out, `.L` included.
+        const-wide v4, 0x00000000ffffffffL
+        and-long/2addr v2, v4
+        invoke-interface {p0}, Lcom/vk/dto/common/VideoFile;->P0()Lcom/vk/dto/common/id/UserId;
+        move-result-object v4
+        if-eqz v4, :no_owner
+        invoke-virtual {v4}, Lcom/vk/dto/common/id/UserId;->c()J
+        move-result-wide v4
+        const/16 v6, 0x20
+        shl-long/2addr v4, v6
+        or-long/2addr v2, v4
 
-        :yes
-        const/4 v0, 0x1
-        return v0
+        :no_owner
+        move-wide v0, v2
+
+        :return
+        return-wide v0
     .end method
 
-    .method private static videoAlive($SKIP_STATE_CLASS;Lp73/a;)Z
-        .registers 4
+    # The segments of [video], built once per video identity and cached by key. An
+    # empty read is not cached, so the next tick retries until the episodes arrive.
+    .method private static segmentsFor(Lcom/vk/dto/common/VideoFile;)$SEGMENT_ARRAY
+        .registers 16
+        .param p0, "video"
 
-        iget-object v0, p0, $SKIP_STATE_CLASS->video:Lcom/vk/dto/common/VideoFile;
-        invoke-static {p1, v0}, $SKIP_ENGINE_CLASS;->pairAlive(Lp73/a;Lcom/vk/dto/common/VideoFile;)Z
-        move-result v0
+        if-eqz p0, :empty
+        invoke-static {p0}, $SKIP_ENGINE_CLASS;->vidKey(Lcom/vk/dto/common/VideoFile;)J
+        move-result-wide v0
+        new-instance v2, Ljava/lang/Long;
+        invoke-direct {v2, v0, v1}, Ljava/lang/Long;-><init>(J)V
+        sget-object v3, $SKIP_ENGINE_CLASS->SEGS:Ljava/util/HashMap;
+        monitor-enter v3
+        invoke-virtual {v3, v2}, Ljava/util/HashMap;->get(Ljava/lang/Object;)Ljava/lang/Object;
+        move-result-object v4
+        check-cast v4, $SEGMENT_ARRAY
+        monitor-exit v3
+        if-nez v4, :return_hit
+
+        invoke-interface {p0}, Lcom/vk/dto/common/VideoFile;->getDuration()I
+        move-result v4
+        int-to-long v4, v4
+        const-wide/16 v6, 0x3e8
+        mul-long/2addr v4, v6
+        invoke-static {p0, v4, v5}, $EPISODES_CLASS;->read(Lcom/vk/dto/common/VideoFile;J)$SEGMENT_ARRAY
+        move-result-object v5
+        array-length v6, v5
+        if-eqz v6, :empty
+
+        const/4 v7, 0x0
+        invoke-interface {p0}, Lcom/vk/dto/common/VideoFile;->P0()Lcom/vk/dto/common/id/UserId;
+        move-result-object v4
+        if-eqz v4, :no_owner
+        invoke-virtual {v4}, Lcom/vk/dto/common/id/UserId;->c()J
+        move-result-wide v8
+        goto :owner_ok
+
+        :no_owner
+        const-wide/16 v8, 0x0
+
+        :owner_ok
+        const/4 v11, 0x0
+
+        :classify
+        if-ge v11, v6, :classified
+        aget-object v2, v5, v11
+        iget-object v10, v2, $SEGMENT_CLASS->name:Ljava/lang/String;
+        iget-wide v12, v2, $SEGMENT_CLASS->startMs:J
+        iget-wide v14, v2, $SEGMENT_CLASS->endMs:J
+        invoke-static/range {v8 .. v15}, $RULES_CLASS;->classify(JLjava/lang/String;IJJ)I
+        move-result v4
+        if-ltz v4, :next
+        iput v4, v2, $SEGMENT_CLASS->category:I
+        add-int/lit8 v7, v7, 0x1
+
+        :next
+        add-int/lit8 v11, v11, 0x1
+        goto :classify
+
+        :classified
+        if-eqz v7, :empty
+        new-array v4, v6, [Z
+        sget-object v2, $SKIP_ENGINE_CLASS->SEGS:Ljava/util/HashMap;
+        monitor-enter v2
+        # v0:v1 still holds the key from the top: p0 (v15) is the high half of the
+        # classification's endMs long by now and cannot be passed as the video reference.
+        new-instance v3, Ljava/lang/Long;
+        invoke-direct {v3, v0, v1}, Ljava/lang/Long;-><init>(J)V
+        invoke-virtual {v2, v3, v5}, Ljava/util/HashMap;->put(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+        sget-object v0, $SKIP_ENGINE_CLASS->USED:Ljava/util/HashMap;
+        invoke-virtual {v0, v3, v4}, Ljava/util/HashMap;->put(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+        monitor-exit v2
+        return-object v5
+
+        :return_hit
+        return-object v4
+
+        :empty
+        sget-object v0, $SKIP_ENGINE_CLASS->EMPTY:$SEGMENT_ARRAY
+        return-object v0
+    .end method
+
+    # The consumption flags of [video], created empty on first use and shared by every
+    # build for that video identity.
+    .method private static usesFor(Lcom/vk/dto/common/VideoFile;)[Z
+        .registers 8
+        .param p0, "video"
+
+        if-eqz p0, :fresh
+        invoke-static {p0}, $SKIP_ENGINE_CLASS;->vidKey(Lcom/vk/dto/common/VideoFile;)J
+        move-result-wide v0
+        new-instance v2, Ljava/lang/Long;
+        invoke-direct {v2, v0, v1}, Ljava/lang/Long;-><init>(J)V
+        sget-object v3, $SKIP_ENGINE_CLASS->USED:Ljava/util/HashMap;
+        monitor-enter v3
+        invoke-virtual {v3, v2}, Ljava/util/HashMap;->get(Ljava/lang/Object;)Ljava/lang/Object;
+        move-result-object v4
+        check-cast v4, [Z
+        if-nez v4, :store
+        invoke-static {p0}, $SKIP_ENGINE_CLASS;->segmentsFor(Lcom/vk/dto/common/VideoFile;)$SEGMENT_ARRAY
+        move-result-object v5
+        array-length v5, v5
+        new-array v4, v5, [Z
+        invoke-virtual {v3, v2, v4}, Ljava/util/HashMap;->put(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+
+        :store
+        monitor-exit v3
+        return-object v4
+
+        :fresh
+        const/4 v0, 0x0
+        new-array v0, v0, [Z
+        return-object v0
+    .end method
+
+    # Live ownership: the state whose controller is the ACTIVE one renders. No stored
+    # owner, no claims — recomputed on every call.
+    .method public static current($SKIP_STATE_CLASS;)Z
+        .registers 4
+        .param p0, "state"
+
+        if-eqz p0, :no
+        sget-object v0, $SKIP_ENGINE_CLASS->ACTIVE:$SKIP_STATE_CLASS;
+        if-eqz v0, :no
+        iget-object v1, v0, $SKIP_STATE_CLASS->controller:Lp73/a;
+        iget-object v2, p0, $SKIP_STATE_CLASS->controller:Lp73/a;
+        if-ne v1, v2, :no
+        const/4 v0, 0x1
+        return v0
+
+        :no
+        const/4 v0, 0x0
         return v0
     .end method
 
@@ -1736,23 +1830,14 @@ private fun skipEngineSmali(): String = """
         return-void
     .end method
 
-    # Resolution order: the view named by the LAST attach event, the state's own
-    # remembered view, the controller's remembered attach view, then the global last
-    # view. A view that is no longer attached to a window never wins a live one: the
-    # player hands out a new view on every surface swap (mini fold, page switch), and
-    # a detached leftover keeps its stale measured size.
+    # Resolution order: the state's current view, the controller's remembered attach
+    # view, then the global last view. A view that is no longer attached to a window
+    # never wins a live one: the player hands out a new view on every surface swap
+    # (mini fold, page switch), and a detached leftover keeps its stale measured size.
     .method public static viewOf($SKIP_STATE_CLASS;)Landroid/view/View;
         .registers 5
 
         if-eqz p0, :null
-        iget-object v0, p0, $SKIP_STATE_CLASS->attachView:Landroid/view/View;
-        if-eqz v0, :own
-        invoke-virtual {v0}, Landroid/view/View;->isAttachedToWindow()Z
-        move-result v3
-        if-eqz v3, :own
-        return-object v0
-
-        :own
         iget-object v0, p0, $SKIP_STATE_CLASS->view:Landroid/view/View;
         if-eqz v0, :map
         invoke-virtual {v0}, Landroid/view/View;->isAttachedToWindow()Z
@@ -1837,68 +1922,6 @@ private fun skipEngineSmali(): String = """
         return-void
     .end method
 
-    .method private static reload($SKIP_STATE_CLASS;)V
-        .registers 20
-        .param p0, "state"
-
-        move-object/from16 v14, p0
-        if-eqz v14, :return
-        iget-object v0, v14, $SKIP_STATE_CLASS->video:Lcom/vk/dto/common/VideoFile;
-        if-eqz v0, :return
-        invoke-interface {v0}, Lcom/vk/dto/common/VideoFile;->getDuration()I
-        move-result v2
-        int-to-long v2, v2
-        const-wide/16 v4, 0x3e8
-        mul-long/2addr v2, v4
-        invoke-static {v0, v2, v3}, $EPISODES_CLASS;->read(Lcom/vk/dto/common/VideoFile;J)$SEGMENT_ARRAY
-        move-result-object v1
-        array-length v2, v1
-        if-eqz v2, :return
-        invoke-interface {v0}, Lcom/vk/dto/common/VideoFile;->P0()Lcom/vk/dto/common/id/UserId;
-        move-result-object v3
-        if-eqz v3, :return
-        invoke-virtual {v3}, Lcom/vk/dto/common/id/UserId;->c()J
-        move-result-wide v4
-        const/4 v12, 0x0
-        const/4 v3, 0x0
-
-        :loop
-        if-ge v12, v2, :done
-        aget-object v13, v1, v12
-        iget-object v6, v13, $SEGMENT_CLASS->name:Ljava/lang/String;
-        move v7, v12
-        iget-wide v8, v13, $SEGMENT_CLASS->startMs:J
-        iget-wide v10, v13, $SEGMENT_CLASS->endMs:J
-        invoke-static/range {v4 .. v11}, $RULES_CLASS;->classify(JLjava/lang/String;IJJ)I
-        move-result v15
-        if-ltz v15, :next
-        iput v15, v13, $SEGMENT_CLASS->category:I
-        add-int/lit8 v3, v3, 0x1
-
-        :next
-        add-int/lit8 v12, v12, 0x1
-        goto :loop
-
-        :done
-        if-eqz v3, :return
-        iput-object v1, v14, $SKIP_STATE_CLASS->segments:$SEGMENT_ARRAY
-        new-array v1, v2, [Z
-        iput-object v1, v14, $SKIP_STATE_CLASS->consumed:[Z
-        invoke-static {}, Landroid/os/SystemClock;->elapsedRealtime()J
-        move-result-wide v4
-        iput-wide v4, v14, $SKIP_STATE_CLASS->lastChangeMs:J
-        const/4 v4, 0x0
-        iput v4, v14, $SKIP_STATE_CLASS->stallTicks:I
-        iput-boolean v4, v14, $SKIP_STATE_CLASS->frozen:Z
-        const-wide/16 v4, 0x0
-        iput-wide v4, v14, $SKIP_STATE_CLASS->emptyUntil:J
-        const-string v4, "reloaded"
-        invoke-static {v4}, $SKIP_ENGINE_CLASS;->log(Ljava/lang/String;)V
-
-        :return
-        return-void
-    .end method
-
     # The controller's player surface. 2.0 keeps the surface in J and the RecyclerView
     # holder in K (1.x kept the surface itself in K, so an unguarded K read now throws
     # `il0.b cannot be cast to View`, issue #116). Accept a View from either field, or
@@ -1952,32 +1975,106 @@ private fun skipEngineSmali(): String = """
         instance-of v1, v0, Lcom/vk/libvideo/autoplay/VideoAutoPlay;
         if-eqz v1, :return
         check-cast v0, Lcom/vk/libvideo/autoplay/VideoAutoPlay;
-        # One state belongs to one video identity. When the controller has moved on
-        # (channel switch, preload hand-off, a fresh VideoFile instance for the same
-        # video), this state's segments can be a lie: rebuild from the controller's
-        # own field instead of rendering them (#103). The rebuild's put() hides and
-        # stops this state.
-        invoke-static {v14, v0}, $SKIP_ENGINE_CLASS;->videoAlive($SKIP_STATE_CLASS;Lp73/a;)Z
+        # Live ownership, recomputed every tick: only the state whose controller is
+        # the ACTIVE one renders. Any other state was superseded by a hand-off — its
+        # controller keeps its own old video forever, so nothing but this compare can
+        # retire it. Hide once and die; a fresh video builds a fresh state.
+        invoke-static {v14}, $SKIP_ENGINE_CLASS;->current($SKIP_STATE_CLASS;)Z
         move-result v2
-        if-nez v2, :same_video
-        invoke-static {v0}, $SKIP_ENGINE_CLASS;->videoOf(Lp73/a;)Lcom/vk/dto/common/VideoFile;
-        move-result-object v2
-        invoke-static {v0, v2}, $SKIP_ENGINE_CLASS;->onVideoChanged(Lp73/a;Lcom/vk/dto/common/VideoFile;)V
+        if-nez v2, :owned
+        invoke-static {v14}, $SKIP_BUTTON_CLASS;->hide($SKIP_STATE_CLASS;)V
+        # stale(), not stop(): it also drops the MAP entry, so a superseded state cannot be
+        # resurrected by a later onSeek walk over the map.
+        invoke-static {v14, v0}, $SKIP_ENGINE_CLASS;->stale($SKIP_STATE_CLASS;Lp73/a;)V
         return-void
 
-        :same_video
+        :owned
         invoke-static {}, Landroid/os/SystemClock;->elapsedRealtime()J
         move-result-wide v8
 
-        # The video's episodes can arrive after the hook; retry while the list is empty.
-        iget-object v1, v14, $SKIP_STATE_CLASS->segments:$SEGMENT_ARRAY
-        if-eqz v1, :no_reload
-        array-length v2, v1
-        if-nez v2, :no_reload
+        # Segments follow the controller's live video id. The read retries until the
+        # episodes arrive, or until the hand-off's grace deadline passes.
+        invoke-static {v0}, $SKIP_ENGINE_CLASS;->videoOf(Lp73/a;)Lcom/vk/dto/common/VideoFile;
+        move-result-object v1
+        if-eqz v1, :no_video
+        # A hand-off publishes the new video off the main thread, so a tick can observe it
+        # before the state is rebuilt. Without this compare the old video's non-empty
+        # segments survive and the flags are sized for the new (possibly empty) list, which
+        # evaluate then indexes out of bounds.
+        iget-object v3, v14, $SKIP_STATE_CLASS->video:Lcom/vk/dto/common/VideoFile;
+        if-eqz v3, :set_video
+        invoke-static {v3}, $SKIP_ENGINE_CLASS;->vidKey(Lcom/vk/dto/common/VideoFile;)J
+        move-result-wide v2
+        invoke-static {v1}, $SKIP_ENGINE_CLASS;->vidKey(Lcom/vk/dto/common/VideoFile;)J
+        move-result-wide v4
+        cmp-long v6, v2, v4
+        if-eqz v6, :set_video
+        const/4 v2, 0x0
+        iput-object v2, v14, $SKIP_STATE_CLASS->segments:$SEGMENT_ARRAY
+        const/4 v2, 0x0
+        iput-boolean v2, v14, $SKIP_STATE_CLASS->loadTried:Z
+
+        :set_video
+        iput-object v1, v14, $SKIP_STATE_CLASS->video:Lcom/vk/dto/common/VideoFile;
+        iget-object v2, v14, $SKIP_STATE_CLASS->segments:$SEGMENT_ARRAY
+        # A missing list loads right away; the deadline is a retry bound, not a delay.
+        if-eqz v2, :load
+        array-length v2, v2
+        if-nez v2, :loaded
+        # The deadline bounds RETRIES only: an as-yet-unattempted read always runs, even when
+        # the first tick lands after emptyUntil (a blocked main looper).
+        iget-boolean v2, v14, $SKIP_STATE_CLASS->loadTried:Z
+        if-eqz v2, :load
         iget-wide v2, v14, $SKIP_STATE_CLASS->emptyUntil:J
         cmp-long v4, v8, v2
-        if-gtz v4, :no_reload
-        invoke-static {v14}, $SKIP_ENGINE_CLASS;->reload($SKIP_STATE_CLASS;)V
+        # Within the retry window keep retrying; past it, settle for what arrived.
+        if-lez v4, :load
+
+        :loaded
+        invoke-static {v1}, $SKIP_ENGINE_CLASS;->usesFor(Lcom/vk/dto/common/VideoFile;)[Z
+        move-result-object v2
+        iput-object v2, v14, $SKIP_STATE_CLASS->consumed:[Z
+        goto :no_reload
+
+        :load
+        const/4 v2, 0x1
+        iput-boolean v2, v14, $SKIP_STATE_CLASS->loadTried:Z
+        invoke-static {v1}, $SKIP_ENGINE_CLASS;->segmentsFor(Lcom/vk/dto/common/VideoFile;)$SEGMENT_ARRAY
+        move-result-object v2
+        iput-object v2, v14, $SKIP_STATE_CLASS->segments:$SEGMENT_ARRAY
+        invoke-static {v1}, $SKIP_ENGINE_CLASS;->usesFor(Lcom/vk/dto/common/VideoFile;)[Z
+        move-result-object v2
+        iput-object v2, v14, $SKIP_STATE_CLASS->consumed:[Z
+        # A seek landing before this first load must not be lost to the restored flags:
+        # re-arm against the live position (the remembered one while it is unavailable).
+        invoke-interface {v0}, Lp73/a;->getPosition()J
+        move-result-wide v2
+        const-wide/16 v4, -0x1
+        cmp-long v6, v2, v4
+        # A zero compare is "minus one": fall back to the retained discontinuity target,
+        # which is the seek that landed before this load (onSeek armed it), then to the
+        # remembered position. Only a live report is used as is.
+        if-eqz v6, :rearm_fallback
+        goto :rearm_ok
+
+        :rearm_fallback
+        iget-wide v2, v14, $SKIP_STATE_CLASS->settleEndMs:J
+        const-wide/16 v4, 0x0
+        cmp-long v6, v2, v4
+        if-eqz v6, :rearm_last
+        const-wide/16 v4, $SETTLE_TOLERANCE_MS
+        sub-long/2addr v2, v4
+        goto :rearm_ok
+
+        :rearm_last
+        iget-wide v2, v14, $SKIP_STATE_CLASS->lastPosMs:J
+
+        :rearm_ok
+        invoke-static {v14, v2, v3}, $SKIP_ENGINE_CLASS;->rearm($SKIP_STATE_CLASS;J)V
+        goto :no_reload
+
+        :no_video
+        invoke-static {v14}, $SKIP_BUTTON_CLASS;->hide($SKIP_STATE_CLASS;)V
 
         # Alive probe: the player's surface, then the remembered surface, then the
         # button itself (a handoff detaches the surface while the button survives).
@@ -2231,14 +2328,7 @@ private fun skipEngineSmali(): String = """
         move-result v2
         const-string v6, "page"
         invoke-static {v6, v2}, $SKIP_ENGINE_CLASS;->logInt(Ljava/lang/String;I)V
-        # Exactly one state renders a surface: the one the surface was actually attached
-        # to. A hook burst (rotation, lock/unlock rebuild, preload hand-off) leaves
-        # several state builds pointing at the same attached view through the global
-        # LAST_VIEW fallback; without this gate each draws its own chip from its own
-        # frozen controller, and the stale one's text wins the z-order (#99).
-        invoke-static {v14}, $SKIP_BUTTON_CLASS;->owns($SKIP_STATE_CLASS;)Z
-        move-result v2
-        if-nez v2, :hide
+        # Ownership was already resolved at the tick head; this state renders.
         invoke-static {}, $BEHAVIOR_STORE_CLASS;->isEnabled()Z
         move-result v2
         if-eqz v2, :hide
@@ -2281,6 +2371,11 @@ private fun skipEngineSmali(): String = """
         if-eqz p0, :hidden
         iget-object v0, p0, $SKIP_STATE_CLASS->controller:Lp73/a;
         if-eqz v0, :hidden
+        # onSeek walks every state in the map, superseded ones included: only the active
+        # state of this controller over an attached view may render (live, no ownership).
+        invoke-static {p0}, $SKIP_BUTTON_CLASS;->owns($SKIP_STATE_CLASS;)Z
+        move-result v3
+        if-eqz v3, :hidden
         # Off the page nothing may be armed: a feed card or the minimized chip neither
         # shows nor auto-skips (#97).
         invoke-static {p0}, $SKIP_BUTTON_CLASS;->onPage($SKIP_STATE_CLASS;)Z
@@ -2430,6 +2525,9 @@ private fun skipEngineSmali(): String = """
         const/4 v4, 0x0
         const/4 v5, 0x0
         invoke-direct/range {v0 .. v5}, $SKIP_MAIN_CLASS;-><init>(I$SKIP_STATE_CLASS;Lp73/a;Lcom/vk/dto/common/VideoFile;Landroid/view/View;)V
+        # Carry the target across the hop: the main thread cannot recover it, and the
+        # position may still read -1 when the load needs it.
+        iput-wide p1, v0, $SKIP_MAIN_CLASS->pos:J
         invoke-static {v0}, $SKIP_ENGINE_CLASS;->postMain(Ljava/lang/Runnable;)V
         return-void
 
@@ -2597,6 +2695,7 @@ private fun skipEngineSmali(): String = """
         invoke-virtual {v0, p0, p1}, Ljava/util/WeakHashMap;->put(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
         monitor-exit v0
         sput-object p1, $SKIP_ENGINE_CLASS->ACTIVE:$SKIP_STATE_CLASS;
+        # Seed the resolved surface so the first draw has one; ticks re-resolve it.
         invoke-static {p1}, $SKIP_ENGINE_CLASS;->viewOf($SKIP_STATE_CLASS;)Landroid/view/View;
         move-result-object v0
         if-eqz v0, :return
@@ -2658,7 +2757,6 @@ private fun skipEngineSmali(): String = """
         iput-object v0, p0, $SKIP_STATE_CLASS->listenerView:Landroid/view/View;
         iput-object v0, p0, $SKIP_STATE_CLASS->buttonView:Landroid/view/View;
         iput-object v0, p0, $SKIP_STATE_CLASS->listenerContainer:Landroid/view/View;
-        iput-object v0, p0, $SKIP_STATE_CLASS->attachView:Landroid/view/View;
         iget-object v5, p0, $SKIP_STATE_CLASS->button:Landroid/widget/TextView;
         if-eqz v5, :overlay
         # The ticker dies below, so this state can no longer hide itself later: hide now.
@@ -2720,9 +2818,15 @@ private fun playedSectionsSmali(): String = """
     # framework ColorDrawable, see SeekbarSections.apply): the bands are then drawn straight
     # from the engine segments instead of an app list (#118).
     .field private flat:Z
-    # The redesign line source (is7/e) carries boundary lists of Floats, not interval
-    # objects: drawSpans paints the spans between consecutive boundaries (#122).
+    # Boundary sources (is7/e line, is7/c layer container) carry an ordered list of Float
+    # boundaries, not interval objects: drawSpans paints the span between consecutive
+    # entries. `scale` normalises the list to bar fractions: is7/e stores 0..1 already,
+    # is7/c stores 0..10000 (#122, #124).
     .field private boundary:Z
+    .field private scale:F
+    # is7/c keeps its band height on its three layer drawables (is7/b->a), not on the
+    # container: `thickHost` is that layer, and the thin field is read from it.
+    .field private thickHost:Ljava/lang/Object;
     # Diagnostics for the colour mapping; flip to 0x1 for a gate build, 0x0 to ship quiet.
 .field private static DEBUG:Z = false
 
@@ -2765,12 +2869,17 @@ private fun playedSectionsSmali(): String = """
     # fallback. Runs from the constructor and from setSource, so a reused wrapper tracks a
     # source class change too instead of keeping a stale binding.
     .method private bind(Landroid/graphics/drawable/Drawable;)V
-        .registers 5
+        .registers 8
 
         const/4 v0, 0x0
         iput-boolean v0, p0, $PLAYED_SECTIONS_CLASS;->broken:Z
         iput-boolean v0, p0, $PLAYED_SECTIONS_CLASS;->flat:Z
         iput-boolean v0, p0, $PLAYED_SECTIONS_CLASS;->boundary:Z
+        iput-object v0, p0, $PLAYED_SECTIONS_CLASS;->thickHost:Ljava/lang/Object;
+        # Scale defaults to 1 (already-normalised boundaries, is7/e); is7/c replaces it.
+        const/high16 v0, 0x3f800000
+        iput v0, p0, $PLAYED_SECTIONS_CLASS;->scale:F
+        const/4 v0, 0x0
         instance-of v0, p1, Lis7/b;
         iput-boolean v0, p0, $PLAYED_SECTIONS_CLASS;->round:Z
         # A null source (the app has not set a drawable yet) has no fields to reflect.
@@ -2778,7 +2887,33 @@ private fun playedSectionsSmali(): String = """
         invoke-virtual {p1}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
         move-result-object v1
         :try_start
-        if-eqz v0, :rect
+        # One branch per drawable family: the field layout differs per family, so a shared
+        # "classic" map is wrong for most of them (#124 CCE on is7/c).
+        #   is7/b  round interval layer, List<Pair>              -> d/a/b/e/f
+        #   yr7/b  rect interval layer,  List<yr7/a>             -> b/a
+        #   is7/c  page layer container, List<Float> 0..10000    -> c (+ layer height)
+        #   is7/e  redesign line,        List<Float> 0..1       -> q/g
+        # Anything else falls through to the is7/b map and degrades to flat if absent.
+        # if-eqz is "zero": a miss (instance-of yields 0) takes the next probe, a match
+        # falls through to its family label; the last miss lands on the legacy object
+        # map. `if-nez` + `goto` here looks equivalent but branches on the MATCH and then
+        # sends every family through the wrong probes (#124 round 2).
+        if-eqz v0, :check_page
+        goto :objects
+        :check_page
+        instance-of v0, p1, Lis7/c;
+        if-eqz v0, :check_line
+        goto :scaled_spans
+        :check_line
+        instance-of v0, p1, Lis7/e;
+        if-eqz v0, :check_rect
+        goto :spans
+        :check_rect
+        instance-of v0, p1, Lyr7/b;
+        if-eqz v0, :objects
+        goto :rect_objects
+
+        :objects
         const-string v2, "d"
         invoke-static {v1, v2}, $PLAYED_SECTIONS_CLASS;->field(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;
         move-result-object v2
@@ -2799,26 +2934,20 @@ private fun playedSectionsSmali(): String = """
         invoke-static {v1, v2}, $PLAYED_SECTIONS_CLASS;->field(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;
         move-result-object v2
         iput-object v2, p0, $PLAYED_SECTIONS_CLASS;->factor:Ljava/lang/reflect/Field;
-        const-class v1, Lkotlin/Pair;
-        const-string v2, "first"
-        invoke-static {v1, v2}, $PLAYED_SECTIONS_CLASS;->field(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;
+        const-class v2, Lkotlin/Pair;
+        const-string v3, "first"
+        invoke-static {v2, v3}, $PLAYED_SECTIONS_CLASS;->field(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;
         move-result-object v2
         iput-object v2, p0, $PLAYED_SECTIONS_CLASS;->start:Ljava/lang/reflect/Field;
-        const-string v2, "second"
-        invoke-static {v1, v2}, $PLAYED_SECTIONS_CLASS;->field(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;
+        const-class v2, Lkotlin/Pair;
+        const-string v3, "second"
+        invoke-static {v2, v3}, $PLAYED_SECTIONS_CLASS;->field(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;
         move-result-object v2
         iput-object v2, p0, $PLAYED_SECTIONS_CLASS;->end:Ljava/lang/reflect/Field;
-        return-void
+        goto :ok
 
-        :rect
-        # The redesign line drawable (is7/e, IntervalProgressDrawable) has no interval
-        # objects: its `b` is an I colour and the boundaries live in the Float lists
-        # `p`/`q` (baksmali 2.0: is7/e.smali fields b:I, g:F, p/q:ArrayList, draw() reads
-        # consecutive pairs; seek/c.H3 seeds q with 0, the sorted episode boundaries and 1).
-        # A single hard-coded field name is therefore wrong for this family.
-        instance-of v0, p1, Lis7/e;
-        # if-nez: a nonzero (is7/e) takes :bound; a zero falls through to the object binds.
-        if-nez v0, :bound
+        :rect_objects
+        # yr7/b carries the quantised rects itself: `b` is List<yr7/a>, `a` the band height.
         const-string v2, "b"
         invoke-static {v1, v2}, $PLAYED_SECTIONS_CLASS;->field(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;
         move-result-object v2
@@ -2827,20 +2956,61 @@ private fun playedSectionsSmali(): String = """
         invoke-static {v1, v2}, $PLAYED_SECTIONS_CLASS;->field(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;
         move-result-object v2
         iput-object v2, p0, $PLAYED_SECTIONS_CLASS;->thin:Ljava/lang/reflect/Field;
-        const-class v1, Lyr7/a;
-        const-string v2, "a"
-        invoke-static {v1, v2}, $PLAYED_SECTIONS_CLASS;->field(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;
+        const-class v2, Lyr7/a;
+        const-string v3, "a"
+        invoke-static {v2, v3}, $PLAYED_SECTIONS_CLASS;->field(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;
         move-result-object v2
         iput-object v2, p0, $PLAYED_SECTIONS_CLASS;->start:Ljava/lang/reflect/Field;
-        const-string v2, "b"
-        invoke-static {v1, v2}, $PLAYED_SECTIONS_CLASS;->field(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;
+        const-class v2, Lyr7/a;
+        const-string v3, "b"
+        invoke-static {v2, v3}, $PLAYED_SECTIONS_CLASS;->field(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;
         move-result-object v2
         iput-object v2, p0, $PLAYED_SECTIONS_CLASS;->end:Ljava/lang/reflect/Field;
-        return-void
+        goto :ok
 
-        :bound
-        # `q` is the app's full boundary list (p is the played-prefix clip), `g` the line
-        # thickness the flat path already reads. Items are Floats -> drawSpans.
+        :scaled_spans
+        # is7/c (IntervalLayersDrawable) is the page shell's whole container: its `c` is the
+        # ordered Float boundary list in 0..10000 (`seek/a.t` divides by the duration and
+        # floors to that scale), and the band height lives on its layers (is7/b->a), not on
+        # the container.
+        const-string v2, "c"
+        invoke-static {v1, v2}, $PLAYED_SECTIONS_CLASS;->field(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;
+        move-result-object v2
+        iput-object v2, p0, $PLAYED_SECTIONS_CLASS;->list:Ljava/lang/reflect/Field;
+        const-string v2, "e"
+        invoke-static {v1, v2}, $PLAYED_SECTIONS_CLASS;->field(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;
+        move-result-object v2
+        invoke-virtual {v2, p1}, Ljava/lang/reflect/Field;->get(Ljava/lang/Object;)Ljava/lang/Object;
+        move-result-object v4
+        check-cast v4, Ljava/util/List;
+        invoke-interface {v4}, Ljava/util/List;->isEmpty()Z
+        move-result v5
+        # if-nez: isEmpty()==1 (empty) takes the inset fallback, 0 uses the layer.
+        if-nez v5, :inset_thin
+        const/4 v5, 0x0
+        invoke-interface {v4, v5}, Ljava/util/List;->get(I)Ljava/lang/Object;
+        move-result-object v5
+        iput-object v5, p0, $PLAYED_SECTIONS_CLASS;->thickHost:Ljava/lang/Object;
+        const-class v2, Lis7/b;
+        const-string v3, "a"
+        goto :thin
+        :inset_thin
+        # No layer to take the height from: the container's own inset (`a`, an I) widens
+        # through Field.getFloat, so the bands still get a sane height.
+        move-object v2, v1
+        const-string v3, "a"
+        :thin
+        invoke-static {v2, v3}, $PLAYED_SECTIONS_CLASS;->field(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;
+        move-result-object v2
+        iput-object v2, p0, $PLAYED_SECTIONS_CLASS;->thin:Ljava/lang/reflect/Field;
+        const/16 v2, 0x2710
+        int-to-float v2, v2
+        iput v2, p0, $PLAYED_SECTIONS_CLASS;->scale:F
+        goto :spanned
+
+        :spans
+        # `q` is is7/e's full boundary list, already normalised to 0..1 (p is the played
+        # prefix), `g` the line thickness. Items are Floats -> drawSpans.
         const-string v2, "q"
         invoke-static {v1, v2}, $PLAYED_SECTIONS_CLASS;->field(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;
         move-result-object v2
@@ -2849,8 +3019,11 @@ private fun playedSectionsSmali(): String = """
         invoke-static {v1, v2}, $PLAYED_SECTIONS_CLASS;->field(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;
         move-result-object v2
         iput-object v2, p0, $PLAYED_SECTIONS_CLASS;->thin:Ljava/lang/reflect/Field;
+
+        :spanned
         const/4 v0, 0x1
         iput-boolean v0, p0, $PLAYED_SECTIONS_CLASS;->boundary:Z
+        :ok
         :try_end
         return-void
 
@@ -2866,6 +3039,19 @@ private fun playedSectionsSmali(): String = """
 
         .catch Ljava/lang/NoSuchFieldException; {:try_start .. :try_end} :flat
         .catch Ljava/lang/Exception; {:try_start .. :try_end} :broken
+    .end method
+
+    # Drops the remembered bands. Called when the bar is about to draw for a different
+    # video than the one the cache was filled for (#123).
+    .method public clearCache()V
+        # Four registers: the wide zero needs a pair that must not overlap p0 (v3).
+        .registers 4
+
+        const/4 v0, 0x0
+        iput-object v0, p0, $PLAYED_SECTIONS_CLASS->segments:$SEGMENT_ARRAY
+        const-wide/16 v1, 0x0
+        iput-wide v1, p0, $PLAYED_SECTIONS_CLASS->duration:J
+        return-void
     .end method
 
     .method private static num(Ljava/lang/reflect/Field;Ljava/lang/Object;)F
@@ -3086,7 +3272,22 @@ private fun playedSectionsSmali(): String = """
         :bg_done
         iget-object v0, p0, $PLAYED_SECTIONS_CLASS;->thin:Ljava/lang/reflect/Field;
         move-object v11, v0
-        invoke-virtual {v11, v3}, Ljava/lang/reflect/Field;->getFloat(Ljava/lang/Object;)F
+        # A container family (is7/c) keeps its height on a layer, not on the bound source:
+        # the thin field is then read from that layer instead (#124). The host MUST NOT go
+        # into p0: every field op below is written against `this`, so clobbering the p0
+        # register with an Object left ART unable to verify the class (#124 device round).
+        iget-object v2, p0, $PLAYED_SECTIONS_CLASS;->thickHost:Ljava/lang/Object;
+        # if-eqz is "zero": only a null host takes the source fallback; a present layer
+        # stays the receiver. With if-nez the host was replaced by the container before
+        # getFloat and every thickness read missed (#124 round 2).
+        if-eqz v2, :thin_source
+        goto :thin_read
+
+        :thin_source
+        move-object v2, v3
+
+        :thin_read
+        invoke-virtual {v11, v2}, Ljava/lang/reflect/Field;->getFloat(Ljava/lang/Object;)F
         move-result v1
         iput v1, p0, $PLAYED_SECTIONS_CLASS;->thick:F
         iget-boolean v11, p0, $PLAYED_SECTIONS_CLASS;->round:Z
@@ -3096,13 +3297,15 @@ private fun playedSectionsSmali(): String = """
 
         :rect
         iget-boolean v11, p0, $PLAYED_SECTIONS_CLASS;->boundary:Z
-        # if-nez: a nonzero (boundary source) routes to drawSpans.
-        if-nez v11, :spans
-        invoke-direct {p0}, $PLAYED_SECTIONS_CLASS;->drawRects()V
+        # if-eqz: a zero (object family) routes to drawRects, a nonzero one (Float
+        # boundary list) falls through to drawSpans. `if-nez` sent the boundary lists
+        # into the object reader (#124 round 2).
+        if-eqz v11, :rects
+        invoke-direct {p0}, $PLAYED_SECTIONS_CLASS;->drawSpans()V
         return-void
 
-        :spans
-        invoke-direct {p0}, $PLAYED_SECTIONS_CLASS;->drawSpans()V
+        :rects
+        invoke-direct {p0}, $PLAYED_SECTIONS_CLASS;->drawRects()V
         return-void
 
         :source
@@ -3332,6 +3535,11 @@ private fun playedSectionsSmali(): String = """
         check-cast v3, Ljava/lang/Number;
         invoke-virtual {v3}, Ljava/lang/Number;->floatValue()F
         move-result v5
+        # The family's own scale (is7/c: 0..10000, is7/e: 0..1) is divided out FIRST:
+        # colour() compares the stored fractions against segment/duration ratios, so they
+        # have to be normalised, not raw list values.
+        iget v14, v15, $PLAYED_SECTIONS_CLASS;->scale:F
+        div-float v5, v5, v14
         iput v5, v15, $PLAYED_SECTIONS_CLASS;->fraction:F
         add-int/lit8 v3, v1, 0x1
         invoke-interface {v0, v3}, Ljava/util/List;->get(I)Ljava/lang/Object;
@@ -3339,8 +3547,9 @@ private fun playedSectionsSmali(): String = """
         check-cast v3, Ljava/lang/Number;
         invoke-virtual {v3}, Ljava/lang/Number;->floatValue()F
         move-result v7
+        div-float v7, v7, v14
         iput v7, v15, $PLAYED_SECTIONS_CLASS;->fractionEnd:F
-        # Fractions to pixels: the list is ordered by the app already.
+        # Fractions to pixels (the list is ordered by the app already).
         iget v13, v15, $PLAYED_SECTIONS_CLASS;->width:I
         int-to-float v13, v13
         mul-float v5, v5, v13
@@ -3606,10 +3815,12 @@ private fun playedSectionsSmali(): String = """
     .end method
 
     .method private colour()I
-        .registers 17
+        .registers 18
 
-        # p0 is v16, which a 4-bit field cannot address, so it is parked in v15 first; the
-        # wide reads below clobber v11-v14 and the result accumulator lives in v16 (#89).
+        # p0 is v17, which a 4-bit field cannot address, so it is parked in v15 first; the
+        # wide reads below clobber v11-v14 and the result accumulator lives in v16. The
+        # extra register keeps v16 free: at 17 registers it WAS p0 and the accumulator
+        # retyped it, leaving no receiver to write the found fraction back to (#89, #124).
         move-object/from16 v15, p0
         iget-object v0, v15, $PLAYED_SECTIONS_CLASS;->segments:$SEGMENT_ARRAY
         if-eqz v0, :native
@@ -4056,6 +4267,8 @@ private fun seekbarSectionsSmali(): String = """
         check-cast v2, $PLAYED_SECTIONS_CLASS;
         monitor-exit v1
         if-eqz v2, :fresh
+        # A recycled bar keeps its wrapper; draw() re-reads the live state's segments on
+        # every paint, so the wrapper cannot pin the previous video's bands.
         invoke-virtual {v2, p1}, $PLAYED_SECTIONS_CLASS;->setSource(Landroid/graphics/drawable/Drawable;)V
         invoke-static {v2, p0, p0}, $PLAYED_SECTIONS_CLASS;->geometry(Landroid/graphics/drawable/Drawable;Landroid/view/View;Landroid/view/View;)V
         invoke-virtual {p0, v2}, Landroid/widget/ProgressBar;->setProgressDrawable(Landroid/graphics/drawable/Drawable;)V
@@ -5421,34 +5634,22 @@ private fun skipButtonSmali(): String = """
         return-void
     .end method
 
-    # The state the current surface (state.view) was attached to is the only one allowed
-    # to render it (#99). Every state reaches a surface through viewOf(), whose last
-    # resort is the global LAST_VIEW, so attachment alone is not ownership: the state's
-    # OWN attachView must be the very view the tick resolved.
+    # Only the current state (its controller is the ACTIVE one) may render, and only
+    # through a live attached surface. Recomputed from ACTIVE and the view, so no
+    # stored owner and no claim can go stale.
     .method public static owns($SKIP_STATE_CLASS;)Z
         .registers 4
         .param p0, "state"
 
         if-eqz p0, :deny
-        iget-object v0, p0, $SKIP_STATE_CLASS->attachView:Landroid/view/View;
+        invoke-static {p0}, $SKIP_ENGINE_CLASS;->current($SKIP_STATE_CLASS;)Z
+        move-result v0
+        if-eqz v0, :deny
+        iget-object v0, p0, $SKIP_STATE_CLASS->view:Landroid/view/View;
         if-eqz v0, :deny
         invoke-virtual {v0}, Landroid/view/View;->isAttachedToWindow()Z
         move-result v1
         if-eqz v1, :deny
-        iget-object v1, p0, $SKIP_STATE_CLASS->view:Landroid/view/View;
-        if-ne v0, v1, :yield
-        goto :allow
-
-        # A newer state attached to this very view wins: a hook burst on another controller
-        # must hand the chip over instead of stacking a second one (#99).
-        :yield
-        sget-object v1, $SKIP_ENGINE_CLASS->LAST_OWNER:$SKIP_STATE_CLASS;
-        if-eqz v1, :allow
-        if-ne v1, p0, :allow
-        iget-object v1, v1, $SKIP_STATE_CLASS->attachView:Landroid/view/View;
-        if-ne v1, v0, :deny
-
-        :allow
         const/4 v0, 0x1
         return v0
 
@@ -5505,7 +5706,9 @@ private fun skipClickSmali(): String = """
     .end method
 
     .method public onClick(Landroid/view/View;)V
-        .registers 3
+        # p0 is occupied by `this` + the view in .registers 3 and `iget v1, p0` would write
+        # it; five registers give v0-v2 as plain locals (#124).
+        .registers 5
 
         iget-object v0, p0, $SKIP_CLICK_CLASS->state:$SKIP_STATE_CLASS;
         iget v1, p0, $SKIP_CLICK_CLASS->index:I

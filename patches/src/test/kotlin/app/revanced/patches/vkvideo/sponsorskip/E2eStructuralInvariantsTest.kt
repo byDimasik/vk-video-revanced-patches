@@ -2,6 +2,7 @@ package app.revanced.patches.vkvideo.sponsorskip
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -222,15 +223,13 @@ class E2eStructuralInvariantsTest {
     @Test
     fun `a tick on a state the controller left kills the chip`() {
         val tick = tick()
-        val probe = tick.indexOf("->videoAlive(")
-        assertTrue(probe > 0, "tick no longer checks the video identity")
+        val probe = tick.indexOf("->current(")
+        assertTrue(probe > 0, "tick no longer resolves the live state")
         val after = tick.substring(probe)
-        assertTrue(Regex("""if-nez v\d+, :\w+""").containsMatchIn(after), "a dead identity does not branch away")
-        assertTrue(
-            after.contains("->onVideoChanged("),
-            "a dead identity is not rebuilt",
-        )
-        assertTrue(tick.indexOf("->evaluate(") > tick.indexOf("->onVideoChanged("), "evaluate runs before the identity rebuild")
+        assertTrue(Regex("""if-eqz v\d+, :\w+""").containsMatchIn(after), "a superseded state does not branch away")
+        assertTrue(after.contains("->hide("), "a superseded state does not hide its chip")
+        assertTrue(after.contains("->stale("), "a superseded state is retired")
+        assertTrue(tick.indexOf("->evaluate(") > tick.indexOf("->current("), "evaluate runs before the live gate")
     }
 
     @Test
@@ -267,11 +266,12 @@ class E2eStructuralInvariantsTest {
     }
 
     @Test
-    fun `pairAlive compares identity, not equality`() {
+    fun `the video key carries owner id and video id`() {
         val engine = sponsorSkipSources()[SKIP_ENGINE_CLASS]!!
-        val pair = engine.substringAfter(".method private static pairAlive").substringBefore(".end method")
-        assertTrue(pair.contains("if-eq v0, p1, :yes"), "pairAlive no longer compares identity")
-        assertTrue(pair.contains("->B:Lcom/vk/dto/common/VideoFile;"), "pairAlive does not read the controller field")
+        val key = engine.substringAfter(".method private static vidKey").substringBefore(".end method")
+        assertTrue(key.contains("->l0()I"), "the key ignores the video id")
+        assertTrue(key.contains("->P0()Lcom/vk/dto/common/id/UserId;"), "the key ignores the owner id")
+        assertTrue(key.contains("shl-long/2addr"), "the owner id is not shifted above the video id")
         val stale = engine.substringAfter(".method private static stale").substringBefore(".end method")
         assertTrue(stale.contains("->remove(Ljava/lang/Object;)"), "stale does not drop the map entry")
         assertTrue(stale.contains(smali("$SKIP_ENGINE_CLASS;->stop(")), "stale does not stop the state")
@@ -787,17 +787,48 @@ class E2eStructuralInvariantsTest {
         // class (if-eqz on the is7/e answer enters the q bind) and draw must route the
         // boundary mode to drawSpans, never into the object walk.
         val bind = method(PLAYED_SECTIONS_CLASS, ".method private bind", "bind()")
-        assertTrue(
-            Regex("""(?s)instance-of v\d+, p1, Lis7/e;.*?if-nez v\d+, :bound""").containsMatchIn(bind),
-            "the boundary family branch is inverted",
-        )
-        val bound = bind.substringAfter("\n        :bound\n").substringBefore(":try_end")
-        assertTrue(bound.contains("const-string v2, \"q\""), "the boundary list field is not bound")
-        assertTrue(bound.contains(smali("$PLAYED_SECTIONS_CLASS;->boundary:Z")), "the boundary mode is not recorded")
+        // Every family is classified; the boundary families are the two Float-list sources
+        // (is7/e line, is7/c container) and each binds its own list.
+        listOf("Lis7/c;", "Lis7/e;", "Lyr7/b;").forEach { family ->
+            assertTrue(bind.contains("instance-of v0, p1, $family"), "the $family family is not classified")
+        }
+        val line = bind.substringAfter("\n        :spans\n").substringBefore("\n        :spanned\n")
+        assertTrue(line.contains("const-string v2, \"q\""), "the boundary list field is not bound")
+        assertTrue(bind.contains(smali("$PLAYED_SECTIONS_CLASS;->boundary:Z")), "the boundary mode is not recorded")
+        val page = bind.substringAfter("\n        :scaled_spans\n").substringBefore("\n        :spans\n")
+        assertTrue(page.contains("const-string v2, \"c\""), "the container boundary list is not bound")
+        assertTrue(page.contains("const/16 v2, 0x2710"), "the container scale is not recorded")
+        // Routing is pinned by DESTINATION: instance-of is 1 on a match, if-eqz branches
+        // on zero (the miss, to the next probe) and the match falls through to the family
+        // via goto. Asserting `if-nez` instead accepted the inversion (#124 round 2).
+        fun route(family: String): Pair<String?, String?> {
+            val head = bind.substringAfter("instance-of v0, p1, $family").substringBefore("\n\n        :")
+            val branch = Regex("""if-(eq|ne)z v0, (:\w+)""").find(head)
+            val jump = Regex("""goto (:\w+)""").find(head)
+            val taken = branch?.groupValues?.get(2)
+            val fallthrough = jump?.groupValues?.get(1)
+            return if (branch?.groupValues?.get(1) == "eq") fallthrough to taken else taken to fallthrough
+        }
+        listOf(
+            "Lis7/b;" to ":objects",
+            "Lis7/c;" to ":scaled_spans",
+            "Lis7/e;" to ":spans",
+            "Lyr7/b;" to ":rect_objects",
+        ).forEach { (family, target) ->
+            assertEquals(target, route(family).first, "a $family match does not reach $target")
+            assertNotEquals(target, route(family).second, "a $family miss still enters $target")
+        }
         val draw = method(PLAYED_SECTIONS_CLASS, ".method public draw", "draw()")
         val dispatch = draw.substringAfter(smali("$PLAYED_SECTIONS_CLASS;->boundary:Z")).substringBefore(":source")
-        assertTrue(Regex("""if-nez v\d+, :spans""").containsMatchIn(dispatch), "the boundary dispatch is inverted")
-        assertTrue(dispatch.contains(smali("$PLAYED_SECTIONS_CLASS;->drawSpans()V")), "the boundary mode misses drawSpans")
+        assertTrue(Regex("""if-eqz v\d+, :rects""").containsMatchIn(dispatch), "the boundary dispatch is inverted")
+        assertTrue(
+            dispatch.indexOf(smali("$PLAYED_SECTIONS_CLASS;->drawSpans()V")) < dispatch.indexOf("\n        :rects"),
+            "the boundary mode misses drawSpans",
+        )
+        assertTrue(
+            dispatch.substringAfter("\n        :rects").contains(smali("$PLAYED_SECTIONS_CLASS;->drawRects()V")),
+            "the object mode misses drawRects",
+        )
     }
 
     @Test
@@ -822,5 +853,83 @@ class E2eStructuralInvariantsTest {
         assertTrue(spans.contains("add-int/lit8 v3, v1, 0x1"), "the reader does not index the pair end")
         assertTrue(Regex("""if-ge v1, v3, :done""").containsMatchIn(spans), "the loop bound is not size-1")
         assertTrue(spans.contains("if-lt v2, v3, :done"), "the two-boundary floor is inverted")
+    }
+
+    // ---- #124 (a recycled surface must not keep the previous video's chip/bands) ----
+
+    @Test
+    fun `put publishes the new build as the active state`() {
+        val put = method(SKIP_ENGINE_CLASS, ".method private static put", "put()")
+        assertTrue(put.contains(smali("$SKIP_ENGINE_CLASS;->ACTIVE:$SKIP_STATE_CLASS")), "put does not publish the new build")
+        assertTrue(put.contains("->hide("), "put leaves the previous chip standing")
+        assertTrue(put.contains(smali("$SKIP_STATE_CLASS->view:Landroid/view/View;")), "put skips seeding the resolved surface")
+    }
+
+    @Test
+    fun `draw re-reads the live state's segments on every paint`() {
+        val draw = method(PLAYED_SECTIONS_CLASS, ".method public draw", "draw()")
+        val live = draw.indexOf(smali("$SKIP_ENGINE_CLASS;->active()$SKIP_STATE_CLASS;"))
+        val adopt = draw.indexOf(smali("$PLAYED_SECTIONS_CLASS;->segments:$SEGMENT_ARRAY"))
+        assertTrue(live > 0 && adopt > live, "draw no longer adopts the live state's segments")
+        assertTrue(!draw.contains("stamp"), "draw still writes a per-bar stamp")
+    }
+
+    @Test
+    fun `a reused bar wrapper needs no identity check`() {
+        val attach = method(SEEK_SECTIONS_CLASS, ".method private static attach", "attach()")
+        assertTrue(attach.contains("->setSource("), "attach no longer re-sources the cached wrapper")
+        assertTrue(!attach.contains(smali("$PLAYED_SECTIONS_CLASS;->stamp:Ljava/lang/Object;")), "attach still compares a stamp")
+    }
+
+    @Test
+    fun `redraw renders the owner and hides a non-owner`() {
+        val redraw = method(SKIP_ENGINE_CLASS, ".method public static redraw", "redraw()")
+        val own = redraw.indexOf("->owns(")
+        val resultReg = Regex("""move-result (v\d+)""").find(redraw.substring(own))!!.groupValues[1]
+        val branch = Regex("""if-\w+ $resultReg, :(\w+)""").find(redraw.substring(own))!!
+        val label = branch.groupValues[1]
+        val at = own + branch.range.last
+        val hidden = redraw.indexOf("->hide(", at)
+        val target = Regex("(?m)^\\s*:$label\\s*$").find(redraw, at)!!.range.first
+        assertTrue(hidden in at..target, "the done path does not hide before :$label")
+        // if-nez is "nonzero" = the owner: that polarity must branch into the render path.
+        assertTrue(branch.value.startsWith("if-nez $resultReg,"), "the owner polarity is inverted")
+    }
+
+    @Test
+    fun `tick hides the non-owner, not the owner`() {
+        val tick = method(SKIP_ENGINE_CLASS, ".method public static tick", "tick()")
+        val own = tick.indexOf("->current(")
+        val reg = Regex("""move-result (v\d+)""").find(tick.substring(own))!!.groupValues[1]
+        val branch = Regex("""if-\w+ $reg, :\w+""").find(tick.substring(own))!!
+        // if-nez = nonzero = the owner; a zero (superseded state) must branch into hide.
+        assertTrue(branch.value.startsWith("if-nez $reg,"), "the live-state gate is inverted")
+        assertTrue(tick.substring(own).contains("->evaluate("), "the owner path no longer reaches evaluate")
+    }
+
+    @Test
+    fun `owns is the live-state check plus an attached resolved view`() {
+        val owns = method(SKIP_BUTTON_CLASS, ".method public static owns", "owns()")
+        val live = owns.indexOf("->current(")
+        assertTrue(live > 0, "owns does not consult the live state")
+        val view = owns.indexOf(smali("$SKIP_STATE_CLASS;->view:Landroid/view/View;"))
+        assertTrue(view > live, "owns does not read the resolved view after the live gate")
+        assertTrue(owns.contains("->isAttachedToWindow()Z"), "owns admits a detached surface")
+        assertTrue(!owns.contains("LAST_OWNER"), "owns still reads a stored owner")
+        assertTrue(!owns.contains("claim:J"), "owns still compares claims")
+    }
+
+    @Test
+    fun `a hand-off resolves segments by video identity on the tick`() {
+        val tick = method(SKIP_ENGINE_CLASS, ".method public static tick", "tick()")
+        val video = tick.indexOf(smali("$SKIP_ENGINE_CLASS;->videoOf("))
+        val segs = tick.indexOf(smali("$SKIP_ENGINE_CLASS;->segmentsFor("))
+        assertTrue(video > 0, "tick does not resolve the controller's live video")
+        assertTrue(segs > video, "tick does not look the segments up for that video")
+        val used = tick.indexOf(smali("$SKIP_ENGINE_CLASS;->usesFor("), segs)
+        assertTrue(used > segs, "tick does not bind the per-id consumption flags on the load path")
+        val declared = sponsorSkipSources()[SKIP_ENGINE_CLASS]!!
+        assertTrue(declared.contains(".field private static final SEGS:Ljava/util/HashMap;"), "no id-keyed segment map")
+        assertTrue(declared.contains(".field private static final USED:Ljava/util/HashMap;"), "no id-keyed consumption map")
     }
 }

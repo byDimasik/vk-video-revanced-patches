@@ -6,34 +6,52 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 /**
- * Reference copy of the injected `SkipButton.owns` selection (#99). Several state
- * builds can reach the same surface through the global LAST_VIEW fallback (rotation,
- * lock/unlock rebuild, preload hand-off). Only the state the surface was actually
- * attached to may render it, and a newer attach on the same view wins.
+ * Reference copy of the injected ownership rule: a state renders only while its
+ * controller is the ACTIVE one and its resolved surface is attached. Nothing is
+ * stored, so nothing can go stale across a video change or a recycled view.
  */
 private object Ownership {
     data class View(val attached: Boolean, val id: Int)
 
-    data class State(var attachView: View?, var view: View?)
+    data class State(val controller: Any = Any(), var view: View? = null)
 
     class World {
-        var lastOwner: State? = null
+        var active: State? = null
 
-        fun attach(state: State, view: View) {
-            state.attachView = view
+        /** Controllers with a state still published in the engine MAP. */
+        val published = mutableSetOf<Any>()
+
+        /** onVideoChanged -> put(): the new build becomes the active state. */
+        fun build(state: State, view: View?) {
             state.view = view
-            lastOwner = state
+            active = state
+            published += state.controller
         }
 
-        fun owns(state: State): Boolean {
-            val attach = state.attachView ?: return false
-            if (!attach.attached) return false
-            if (attach !== state.view) return false
-            // Same view, but a newer owner attached it first in time → yield.
-            val owner = lastOwner ?: return true
-            if (owner === state) return true
-            if (owner.attachView === attach) return false
+        /** stale()/stop(): the state leaves the MAP and the controller is unpublished. */
+        fun retire(state: State) {
+            published -= state.controller
+            if (active === state) active = null
+        }
+
+        /**
+         * onViewAttached: an unpublished controller (already retired) rebuilds, which makes
+         * the rebuilt state the active one; a still-published late attach only records the
+         * surface. Returns true when the rebuild path was taken.
+         */
+        fun attach(state: State, view: View): Boolean {
+            state.view = view
+            if (state.controller in published) return false
+            build(state, view)
             return true
+        }
+
+        fun owns(state: State): Boolean = active === state && state.view?.attached == true
+
+        /** tick(): true when the state may render this tick. */
+        fun tick(state: State): Boolean {
+            val view = state.view ?: return false
+            return view.attached && active === state
         }
     }
 }
@@ -43,74 +61,148 @@ class OwnershipTest {
     private val surface = Ownership.View(attached = true, id = 1)
 
     @Test
-    fun `a state with no attach (preload, hook burst) never owns the surface`() {
+    fun `a state with no surface (preload, hook burst) never owns`() {
         val world = Ownership.World()
-        val preload = Ownership.State(null, surface)
+        val preload = Ownership.State()
+        world.build(preload, null)
         assertFalse(world.owns(preload))
     }
 
     @Test
-    fun `the state attached to the surface owns it`() {
+    fun `the active state with an attached surface owns it`() {
         val world = Ownership.World()
-        val live = Ownership.State(null, null)
-        world.attach(live, surface)
+        val live = Ownership.State()
+        world.build(live, surface)
         assertTrue(world.owns(live))
     }
 
     @Test
-    fun `a state resolving a surface it was not attached to does not own it`() {
+    fun `a state resolving a detached surface does not own it`() {
         val world = Ownership.World()
-        val stale = Ownership.State(null, null)
-        world.attach(stale, surface)
-        // The tick probe overwrote the view with a different surface (old orientation).
-        stale.view = Ownership.View(attached = true, id = 2)
+        val stale = Ownership.State()
+        world.build(stale, Ownership.View(attached = false, id = 2))
         assertFalse(world.owns(stale))
     }
 
     @Test
-    fun `a detached attach view does not own`() {
+    fun `a detached surface does not own even for the active state`() {
         val world = Ownership.World()
-        val live = Ownership.State(null, null)
-        world.attach(live, surface)
-        val detached = Ownership.View(attached = false, id = 1)
-        live.attachView = detached
-        live.view = detached
+        val live = Ownership.State()
+        world.build(live, surface)
+        world.attach(live, Ownership.View(attached = false, id = 1))
         assertFalse(world.owns(live))
     }
 
     @Test
-    fun `a newer attach on the same view takes ownership from the old state`() {
+    fun `a newer build takes ownership from the old state`() {
         val world = Ownership.World()
-        val old = Ownership.State(null, null)
-        val fresh = Ownership.State(null, null)
-        world.attach(old, surface)
+        val old = Ownership.State()
+        val fresh = Ownership.State()
+        world.build(old, surface)
         assertTrue(world.owns(old))
-        world.attach(fresh, surface)
+        world.build(fresh, surface)
         assertTrue(world.owns(fresh))
-        assertFalse(world.owns(old), "the older state still claims the surface")
+        assertFalse(world.owns(old), "the older state still renders the recycled surface")
     }
 
     @Test
-    fun `a stopped owner hands ownership back to the older state`() {
+    fun `a build on another surface makes that state the only owner`() {
         val world = Ownership.World()
-        val old = Ownership.State(null, null)
-        val fresh = Ownership.State(null, null)
-        world.attach(old, surface)
-        world.attach(fresh, surface)
-        // stop() nulls attachView; the older state (same attached view) may render again.
-        fresh.attachView = null
-        assertTrue(world.owns(old))
+        val page = Ownership.State()
+        val mini = Ownership.State()
+        world.build(page, surface)
+        world.build(mini, Ownership.View(attached = true, id = 2))
+        assertFalse(world.owns(page), "the superseded page state still renders")
+        assertTrue(world.owns(mini))
     }
 
     @Test
-    fun `tick gates rendering on owns, before evaluate`() {
+    fun `a stopped state no longer owns`() {
+        val world = Ownership.World()
+        val fresh = Ownership.State()
+        world.build(fresh, surface)
+        world.active = null
+        assertFalse(world.owns(fresh))
+    }
+
+    @Test
+    fun `a late attach of an older state does not steal the recycled surface back`() {
+        val world = Ownership.World()
+        val old = Ownership.State()
+        val fresh = Ownership.State()
+        world.build(old, surface)
+        // Next video on the recycled view: the fresh build takes the surface.
+        world.build(fresh, surface)
+        // The old controller attaches the same recycled view AFTER the hand-off — the
+        // sequence that made 2 of 3 legit re-opens arm no chip (#124).
+        // Attach-before-retirement: the old controller is still published, so it only
+        // records the surface and the fresh state keeps the view.
+        assertEquals(false, world.attach(old, surface), "a still-published attach rebuilt")
+        assertTrue(world.owns(fresh), "the fresh state lost the surface to the older one")
+        assertFalse(world.owns(old))
+
+        // Attach-after-retirement: the old state was stale()d out of the MAP, so the attach
+        // rebuilds and the old controller becomes the owner again.
+        world.retire(old)
+        assertEquals(true, world.attach(old, surface), "a retired controller did not rebuild")
+        assertTrue(world.owns(old), "the rebuilt state does not own the surface")
+        assertFalse(world.owns(fresh), "the retired-away state still owns")
+    }
+
+    @Test
+    fun `a genuine STOP resume rebuilds instead of reusing the dead state`() {
+        val world = Ownership.World()
+        val dead = Ownership.State()
+        world.build(dead, surface)
+        world.retire(dead)
+        assertFalse(world.owns(dead), "a stopped state still owns before the resume")
+        assertTrue(world.attach(dead, surface), "the resume did not take the rebuild path")
+        assertTrue(world.owns(dead), "the resumed state does not own its surface")
+    }
+
+    @Test
+    fun `the tick never claims for a superseded state`() {
+        val world = Ownership.World()
+        val old = Ownership.State()
+        val fresh = Ownership.State()
+        world.build(old, surface)
+        world.build(fresh, surface)
+        world.attach(old, surface)
+        assertFalse(world.tick(old), "a superseded state still ticks live")
+        assertTrue(world.tick(fresh))
+    }
+
+    @Test
+    fun `tick gates rendering on the live state, before evaluate`() {
         val engine = sponsorSkipSources()[SKIP_ENGINE_CLASS]!!
         val tick = engine.substringAfter(".method public static tick").substringBefore(".end method")
-        assertTrue(tick.contains("->owns("), "tick does not consult ownership")
-        val gate = tick.indexOf("->owns(")
+        assertTrue(tick.contains("->current("), "tick does not resolve the live state before rendering")
+        val gate = tick.indexOf("->current(")
         val after = tick.substring(gate)
-        assertTrue(Regex("""if-nez v\d+, :\w+""").containsMatchIn(after), "a non-owner does not branch away")
+        assertTrue(Regex("""if-eqz v\d+, :\w+""").containsMatchIn(after), "a non-owner does not branch away")
         assertTrue(tick.indexOf("->evaluate(") > gate, "evaluate runs before the ownership gate")
+    }
+
+    @Test
+    fun `a superseded tick retires the state through stale, not a bare stop`() {
+        val engine = sponsorSkipSources()[SKIP_ENGINE_CLASS]!!
+        val tick = engine.substringAfter(".method public static tick").substringBefore(".end method")
+        val gate = tick.indexOf("->current(")
+        val retired = tick.indexOf("->stale(")
+        assertTrue(retired > gate, "a superseded state is retired by a bare stop, so onSeek can resurrect it")
+        // stale() drops the MAP entry; stop() alone does not.
+        assertTrue(tick.indexOf("->stop(") > retired || !tick.substring(gate).contains("->stop("), "stale() must be the retire path")
+    }
+
+    @Test
+    fun `evaluate hides a superseded state before it can render`() {
+        val engine = sponsorSkipSources()[SKIP_ENGINE_CLASS]!!
+        val evaluate = engine.substringAfter(".method private static evaluate").substringBefore(".end method")
+        val own = evaluate.indexOf("->owns(")
+        assertTrue(own > 0, "evaluate renders without the live gate")
+        val reg = Regex("""move-result (v\d+)""").find(evaluate.substring(own))!!.groupValues[1]
+        assertTrue(Regex("""if-eqz $reg, :hidden""").containsMatchIn(evaluate.substring(own)), "a non-owner still renders")
+        assertTrue(evaluate.indexOf("->getPosition(") > own, "the gate runs after the position is read")
     }
 
     @Test
@@ -166,12 +258,12 @@ class OwnershipTest {
     }
 
     @Test
-    fun `the resume rebuild teaches the new state the attach view`() {
+    fun `the resume rebuild teaches the new state the attached view`() {
         val engine = sponsorSkipSources()[SKIP_ENGINE_CLASS]!!
         val attach = engine.substringAfter(".method public static onViewAttached").substringBefore(".end method")
         val rebuild = attach.substringAfter(":rebuild")
         assertTrue(rebuild.contains("->stateOf("), "the rebuilt state is not resolved")
-        assertTrue(rebuild.contains("attachView:Landroid/view/View;"), "the rebuilt state never learns the view")
+        assertTrue(rebuild.contains("view:Landroid/view/View;"), "the rebuilt state never learns the view")
     }
 
     @Test
@@ -228,17 +320,14 @@ class OwnershipTest {
     }
 
     @Test
-    fun `pairAlive compares identity and tolerates nulls on every side`() {
+    fun `current admits only the active state of the same controller`() {
         val engine = sponsorSkipSources()[SKIP_ENGINE_CLASS]!!
-        val pair = engine.substringAfter(".method private static pairAlive").substringBefore(".end method")
-        assertTrue(pair.contains("if-eq v0, p1, :yes"), "a matching identity does not read alive")
-        assertEquals(
-            3,
-            Regex("""if-eqz [vp]\d+, :yes""").findAll(pair).count(),
-            "a null video, controller or field no longer reads alive",
-        )
+        val current = engine.substringAfter(".method public static current").substringBefore(".end method")
+        assertTrue(current.contains("ACTIVE:$SKIP_STATE_CLASS"), "current does not read the active state")
+        assertTrue(current.contains("->controller:Lp73/a;"), "current does not compare controllers")
+        assertTrue(Regex("""if-ne v\d+, v\d+, :no""").containsMatchIn(current), "a foreign controller is not denied")
         val tick = engine.substringAfter(".method public static tick").substringBefore(".end method")
-        assertTrue(tick.contains("if-nez v2, :same_video"), "an alive identity does not stay on the same-video path")
+        assertTrue(tick.contains("if-nez v2, :owned"), "a current state does not enter the render path")
     }
 
     @Test
