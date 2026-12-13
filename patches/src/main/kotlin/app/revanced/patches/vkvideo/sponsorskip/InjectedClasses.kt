@@ -163,7 +163,7 @@ internal val requiredFields = mapOf(
         "view", "button", "listener", "listenerView", "buttonView", "listenerContainer",
         "anchor", "bar", "anchorX", "anchorY", "lastIndex",
         "lastToastMs", "lastPosMs", "settleEndMs", "settleTicks", "stallTicks", "frozen",
-        "lastChangeMs", "emptyUntil", "deadTicks", "chipTicks", "detached", "seenPos", "video",
+        "lastChangeMs", "emptyUntil", "loadTried", "deadTicks", "chipTicks", "detached", "seenPos", "video",
     ),
     PLAYED_SECTIONS_CLASS to listOf("strength", "track", "fractionEnd", "boundary", "scale", "thickHost"),
 )
@@ -761,6 +761,9 @@ private fun skipStateSmali(): String = """
     .field public settleTicks:I
     .field public lastChangeMs:J
     .field public emptyUntil:J
+    # Whether this state ever attempted a segment read: the emptyUntil deadline bounds
+    # retries, but the FIRST attempt must run even when the tick is late (#124 round 2).
+    .field public loadTried:Z
     .field public stallTicks:I
     .field public deadTicks:I
     .field public chipTicks:I
@@ -1389,6 +1392,15 @@ private fun skipEngineSmali(): String = """
         return-void
 
         :owner
+        # A disabled feature must not show a chip on a late attach: evaluate() also checks
+        # this, but only on the next tick.
+        invoke-static {}, $BEHAVIOR_STORE_CLASS;->isEnabled()Z
+        move-result v1
+        if-nez v1, :enabled
+        invoke-static {p0}, $SKIP_BUTTON_CLASS;->hide($SKIP_STATE_CLASS;)V
+        return-void
+
+        :enabled
         # Re-derive the label from the PLAYER's current position, not from lastIndex: a
         # resume (lock/unlock) rebuilds the state with lastIndex 0 and the first segment
         # text would flash until the next tick repositioned it (#99). Without a live
@@ -1598,7 +1610,9 @@ private fun skipEngineSmali(): String = """
         invoke-interface {p0}, Lcom/vk/dto/common/VideoFile;->l0()I
         move-result v2
         int-to-long v2, v2
-        const-wide/16 v4, 0xffffffff
+        # 0xffffffff is the int -1 to smali and const-wide/16 sign-extends it, so the
+        # AND would clear nothing: spell the 64-bit mask out, `.L` included.
+        const-wide v4, 0x00000000ffffffffL
         and-long/2addr v2, v4
         invoke-interface {p0}, Lcom/vk/dto/common/VideoFile;->P0()Lcom/vk/dto/common/id/UserId;
         move-result-object v4
@@ -1983,12 +1997,34 @@ private fun skipEngineSmali(): String = """
         invoke-static {v0}, $SKIP_ENGINE_CLASS;->videoOf(Lp73/a;)Lcom/vk/dto/common/VideoFile;
         move-result-object v1
         if-eqz v1, :no_video
+        # A hand-off publishes the new video off the main thread, so a tick can observe it
+        # before the state is rebuilt. Without this compare the old video's non-empty
+        # segments survive and the flags are sized for the new (possibly empty) list, which
+        # evaluate then indexes out of bounds.
+        iget-object v3, v14, $SKIP_STATE_CLASS->video:Lcom/vk/dto/common/VideoFile;
+        if-eqz v3, :set_video
+        invoke-static {v3}, $SKIP_ENGINE_CLASS;->vidKey(Lcom/vk/dto/common/VideoFile;)J
+        move-result-wide v2
+        invoke-static {v1}, $SKIP_ENGINE_CLASS;->vidKey(Lcom/vk/dto/common/VideoFile;)J
+        move-result-wide v4
+        cmp-long v6, v2, v4
+        if-eqz v6, :set_video
+        const/4 v2, 0x0
+        iput-object v2, v14, $SKIP_STATE_CLASS->segments:$SEGMENT_ARRAY
+        const/4 v2, 0x0
+        iput-boolean v2, v14, $SKIP_STATE_CLASS->loadTried:Z
+
+        :set_video
         iput-object v1, v14, $SKIP_STATE_CLASS->video:Lcom/vk/dto/common/VideoFile;
         iget-object v2, v14, $SKIP_STATE_CLASS->segments:$SEGMENT_ARRAY
         # A missing list loads right away; the deadline is a retry bound, not a delay.
         if-eqz v2, :load
         array-length v2, v2
         if-nez v2, :loaded
+        # The deadline bounds RETRIES only: an as-yet-unattempted read always runs, even when
+        # the first tick lands after emptyUntil (a blocked main looper).
+        iget-boolean v2, v14, $SKIP_STATE_CLASS->loadTried:Z
+        if-eqz v2, :load
         iget-wide v2, v14, $SKIP_STATE_CLASS->emptyUntil:J
         cmp-long v4, v8, v2
         # Within the retry window keep retrying; past it, settle for what arrived.
@@ -2001,6 +2037,8 @@ private fun skipEngineSmali(): String = """
         goto :no_reload
 
         :load
+        const/4 v2, 0x1
+        iput-boolean v2, v14, $SKIP_STATE_CLASS->loadTried:Z
         invoke-static {v1}, $SKIP_ENGINE_CLASS;->segmentsFor(Lcom/vk/dto/common/VideoFile;)$SEGMENT_ARRAY
         move-result-object v2
         iput-object v2, v14, $SKIP_STATE_CLASS->segments:$SEGMENT_ARRAY
@@ -2856,21 +2894,23 @@ private fun playedSectionsSmali(): String = """
         #   is7/c  page layer container, List<Float> 0..10000    -> c (+ layer height)
         #   is7/e  redesign line,        List<Float> 0..1       -> q/g
         # Anything else falls through to the is7/b map and degrades to flat if absent.
-        # if-nez: the family label is taken on a MATCH (instance-of yields 1), the next
-        # check on a miss; the last miss lands on the legacy object map.
-        if-nez v0, :check_page
+        # if-eqz is "zero": a miss (instance-of yields 0) takes the next probe, a match
+        # falls through to its family label; the last miss lands on the legacy object
+        # map. `if-nez` + `goto` here looks equivalent but branches on the MATCH and then
+        # sends every family through the wrong probes (#124 round 2).
+        if-eqz v0, :check_page
         goto :objects
         :check_page
         instance-of v0, p1, Lis7/c;
-        if-nez v0, :check_line
+        if-eqz v0, :check_line
         goto :scaled_spans
         :check_line
         instance-of v0, p1, Lis7/e;
-        if-nez v0, :check_rect
+        if-eqz v0, :check_rect
         goto :spans
         :check_rect
         instance-of v0, p1, Lyr7/b;
-        if-nez v0, :objects
+        if-eqz v0, :objects
         goto :rect_objects
 
         :objects
@@ -3237,7 +3277,10 @@ private fun playedSectionsSmali(): String = """
         # into p0: every field op below is written against `this`, so clobbering the p0
         # register with an Object left ART unable to verify the class (#124 device round).
         iget-object v2, p0, $PLAYED_SECTIONS_CLASS;->thickHost:Ljava/lang/Object;
-        if-nez v2, :thin_source
+        # if-eqz is "zero": only a null host takes the source fallback; a present layer
+        # stays the receiver. With if-nez the host was replaced by the container before
+        # getFloat and every thickness read missed (#124 round 2).
+        if-eqz v2, :thin_source
         goto :thin_read
 
         :thin_source
@@ -3254,8 +3297,10 @@ private fun playedSectionsSmali(): String = """
 
         :rect
         iget-boolean v11, p0, $PLAYED_SECTIONS_CLASS;->boundary:Z
-        # if-nez: a zero (object family) routes to drawRects, a nonzero one to drawSpans.
-        if-nez v11, :rects
+        # if-eqz: a zero (object family) routes to drawRects, a nonzero one (Float
+        # boundary list) falls through to drawSpans. `if-nez` sent the boundary lists
+        # into the object reader (#124 round 2).
+        if-eqz v11, :rects
         invoke-direct {p0}, $PLAYED_SECTIONS_CLASS;->drawSpans()V
         return-void
 

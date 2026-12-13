@@ -13,20 +13,37 @@ import org.junit.jupiter.api.Test
 private object Ownership {
     data class View(val attached: Boolean, val id: Int)
 
-    data class State(var view: View? = null)
+    data class State(val controller: Any = Any(), var view: View? = null)
 
     class World {
         var active: State? = null
+
+        /** Controllers with a state still published in the engine MAP. */
+        val published = mutableSetOf<Any>()
 
         /** onVideoChanged -> put(): the new build becomes the active state. */
         fun build(state: State, view: View?) {
             state.view = view
             active = state
+            published += state.controller
         }
 
-        /** onViewAttached: records the surface only; ownership is not decided here. */
-        fun attach(state: State, view: View) {
+        /** stale()/stop(): the state leaves the MAP and the controller is unpublished. */
+        fun retire(state: State) {
+            published -= state.controller
+            if (active === state) active = null
+        }
+
+        /**
+         * onViewAttached: an unpublished controller (already retired) rebuilds, which makes
+         * the rebuilt state the active one; a still-published late attach only records the
+         * surface. Returns true when the rebuild path was taken.
+         */
+        fun attach(state: State, view: View): Boolean {
             state.view = view
+            if (state.controller in published) return false
+            build(state, view)
+            return true
         }
 
         fun owns(state: State): Boolean = active === state && state.view?.attached == true
@@ -118,9 +135,29 @@ class OwnershipTest {
         world.build(fresh, surface)
         // The old controller attaches the same recycled view AFTER the hand-off — the
         // sequence that made 2 of 3 legit re-opens arm no chip (#124).
-        world.attach(old, surface)
+        // Attach-before-retirement: the old controller is still published, so it only
+        // records the surface and the fresh state keeps the view.
+        assertEquals(false, world.attach(old, surface), "a still-published attach rebuilt")
         assertTrue(world.owns(fresh), "the fresh state lost the surface to the older one")
         assertFalse(world.owns(old))
+
+        // Attach-after-retirement: the old state was stale()d out of the MAP, so the attach
+        // rebuilds and the old controller becomes the owner again.
+        world.retire(old)
+        assertEquals(true, world.attach(old, surface), "a retired controller did not rebuild")
+        assertTrue(world.owns(old), "the rebuilt state does not own the surface")
+        assertFalse(world.owns(fresh), "the retired-away state still owns")
+    }
+
+    @Test
+    fun `a genuine STOP resume rebuilds instead of reusing the dead state`() {
+        val world = Ownership.World()
+        val dead = Ownership.State()
+        world.build(dead, surface)
+        world.retire(dead)
+        assertFalse(world.owns(dead), "a stopped state still owns before the resume")
+        assertTrue(world.attach(dead, surface), "the resume did not take the rebuild path")
+        assertTrue(world.owns(dead), "the resumed state does not own its surface")
     }
 
     @Test

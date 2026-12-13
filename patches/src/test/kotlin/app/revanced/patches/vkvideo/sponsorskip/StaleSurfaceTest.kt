@@ -46,11 +46,21 @@ private object StaleSurface {
             return view.attached && active === state
         }
 
-        /** evaluate(): a segment enclosing the position renders a chip, none hides. */
+        /** evaluate(): a segment enclosing the position renders a chip, none hides; an
+         *  already-consumed one stays hidden until a seek re-arms it. */
         fun chip(state: State, positionMs: Long): Segment? {
             if (!tickClaim(state)) return null
             val hit = state.segments.indexOfFirst { positionMs in it.startMs until it.endMs }
-            return if (hit < 0) null else state.segments[hit]
+            if (hit < 0 || state.consumed[hit]) return null
+            state.consumed[hit] = true
+            return state.segments[hit]
+        }
+
+        /** onSeek(): landing inside a segment clears its consumed flag. */
+        fun seek(state: State, positionMs: Long) {
+            state.segments.forEachIndexed { index, segment ->
+                if (positionMs in segment.startMs until segment.endMs) state.consumed[index] = false
+            }
         }
     }
 }
@@ -136,6 +146,7 @@ class StaleSurfaceTest {
 
         // Inside the sponsor segment the chip must arm within the next ticks.
         assertEquals(0, world.chip(reopened, 2_000)?.startMs, "the reopen never claimed the surface")
+        world.seek(reopened, 35_000)
         assertEquals(0, world.chip(reopened, 35_000)?.startMs)
         assertEquals(null, world.chip(plain, 35_000), "the chapter-less state still renders")
     }
@@ -172,7 +183,10 @@ class StaleSurfaceTest {
         val state = StaleSurface.State("video-a", listOf(StaleSurface.Segment(10_000, 20_000)))
         world.build(state, surface)
         assertEquals(null, world.chip(state, 25_000), "past the segment renders")
-        assertEquals(10_000, world.chip(state, 12_000)?.startMs, "stepping back inside does not re-arm")
+        assertEquals(10_000, world.chip(state, 12_000)?.startMs, "the segment does not arm")
+        assertEquals(null, world.chip(state, 13_000), "a consumed segment renders again without a seek")
+        world.seek(state, 12_500)
+        assertEquals(10_000, world.chip(state, 12_500)?.startMs, "the seek does not clear the consumed flag")
     }
 
     private fun engineMethod(prefix: String): String =
@@ -196,9 +210,14 @@ class StaleSurfaceTest {
         // A null list loads at once; a non-empty one is already loaded.
         assertTrue(tick.contains("if-eqz v2, :load"), "a null segment list waits for the deadline")
         assertTrue(tick.contains("if-nez v2, :loaded"), "a non-empty list is reloaded")
-        // The deadline only bounds the retry of an empty list.
+        // The deadline only bounds the retry of an empty list: an as-yet-unattempted read
+        // runs first, and :load records the attempt.
         val deadline = tick.indexOf("emptyUntil:J")
+        val attempt = tick.indexOf("loadTried:Z")
+        assertTrue(attempt in 1 until deadline, "the first read is not exempted from the deadline")
+        assertTrue(tick.substring(attempt, deadline).contains("if-eqz v2, :load"), "an unattempted read does not load")
         assertTrue(deadline > 0 && tick.substring(deadline).contains("if-lez v4, :load"), "the deadline no longer retries")
+        assertTrue(tick.substringAfter("\n        :load\n").contains("iput-boolean v2, v14, ${SKIP_STATE_CLASS}->loadTried:Z"), "the load does not record the attempt")
     }
 
     private object Seed {

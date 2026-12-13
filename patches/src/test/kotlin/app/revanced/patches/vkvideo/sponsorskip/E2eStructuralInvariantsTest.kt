@@ -2,6 +2,7 @@ package app.revanced.patches.vkvideo.sponsorskip
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -797,21 +798,29 @@ class E2eStructuralInvariantsTest {
         val page = bind.substringAfter("\n        :scaled_spans\n").substringBefore("\n        :spans\n")
         assertTrue(page.contains("const-string v2, \"c\""), "the container boundary list is not bound")
         assertTrue(page.contains("const/16 v2, 0x2710"), "the container scale is not recorded")
-        // Routing must be pinned per family, not by label order: a match takes its own map.
+        // Routing is pinned by DESTINATION: instance-of is 1 on a match, if-eqz branches
+        // on zero (the miss, to the next probe) and the match falls through to the family
+        // via goto. Asserting `if-nez` instead accepted the inversion (#124 round 2).
+        fun route(family: String): Pair<String?, String?> {
+            val head = bind.substringAfter("instance-of v0, p1, $family").substringBefore("\n\n        :")
+            val branch = Regex("""if-(eq|ne)z v0, (:\w+)""").find(head)
+            val jump = Regex("""goto (:\w+)""").find(head)
+            val taken = branch?.groupValues?.get(2)
+            val fallthrough = jump?.groupValues?.get(1)
+            return if (branch?.groupValues?.get(1) == "eq") fallthrough to taken else taken to fallthrough
+        }
         listOf(
+            "Lis7/b;" to ":objects",
             "Lis7/c;" to ":scaled_spans",
             "Lis7/e;" to ":spans",
             "Lyr7/b;" to ":rect_objects",
         ).forEach { (family, target) ->
-            val head = bind.substringAfter("instance-of v0, p1, $family").substringBefore("\n\n        :")
-            assertTrue(
-                Regex("""if-nez v0, :\w+\s+goto $target""").containsMatchIn(head),
-                "$family does not route a match to $target",
-            )
+            assertEquals(target, route(family).first, "a $family match does not reach $target")
+            assertNotEquals(target, route(family).second, "a $family miss still enters $target")
         }
         val draw = method(PLAYED_SECTIONS_CLASS, ".method public draw", "draw()")
         val dispatch = draw.substringAfter(smali("$PLAYED_SECTIONS_CLASS;->boundary:Z")).substringBefore(":source")
-        assertTrue(Regex("""if-nez v\d+, :rects""").containsMatchIn(dispatch), "the boundary dispatch is inverted")
+        assertTrue(Regex("""if-eqz v\d+, :rects""").containsMatchIn(dispatch), "the boundary dispatch is inverted")
         assertTrue(
             dispatch.indexOf(smali("$PLAYED_SECTIONS_CLASS;->drawSpans()V")) < dispatch.indexOf("\n        :rects"),
             "the boundary mode misses drawSpans",

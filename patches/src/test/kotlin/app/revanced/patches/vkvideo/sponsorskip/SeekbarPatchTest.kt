@@ -2,6 +2,7 @@ package app.revanced.patches.vkvideo.sponsorskip
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -815,28 +816,33 @@ class SeekbarPatchTest {
         assertTrue(round in 1 until page, "the round family is not classified first")
         assertTrue(page in 1 until line, "the layer container is not classified before the line")
         assertTrue(line in 1 until composite, "the line family is not classified before the rect layer")
-        // Routing, not just order: a match (instance-of == 1) goes to the family's map via
-        // `if-nez` + `goto`, a miss continues to the next check. `if-eqz <family>` alone
-        // would send every miss into the family and every match down the fall-through.
+        // Routing, evaluated by destination, not by opcode: `instance-of` yields 1 on a
+        // match and 0 on a miss, `if-eqz` branches on zero and `if-nez` on nonzero. The
+        // match must reach the family's map and the miss the next probe; asserting the
+        // opcode instead is what let the `if-nez` + `goto` inversion ship (#124 round 2).
+        fun route(family: String): Pair<String?, String?> {
+            val head = bind.substringAfter("instance-of v0, p1, $family").substringBefore("\n\n        :")
+            val branch = Regex("""if-(eq|ne)z v0, (:\w+)""").find(head)
+            val jump = Regex("""goto (:\w+)""").find(head)
+            val taken = branch?.groupValues?.get(2)
+            val fallthrough = jump?.groupValues?.get(1)
+            return if (branch != null && branch.groupValues[1] == "eq") {
+                fallthrough to taken // zero = miss falls through to the probe, match jumps
+            } else {
+                taken to fallthrough // nonzero = match jumps to the family, miss falls through
+            }
+        }
         listOf(
             "Lis7/b;" to ":objects",
             "Lis7/c;" to ":scaled_spans",
             "Lis7/e;" to ":spans",
             "Lyr7/b;" to ":rect_objects",
         ).forEach { (family, target) ->
-            val check = bind.substringAfter("instance-of v0, p1, $family")
-            val head = check.substringBefore("\n\n        :")
-            assertTrue(
-                Regex("""if-nez v0, :\w+\s+goto $target""").containsMatchIn(head) ||
-                    Regex("""if-nez v0, $target""").containsMatchIn(head),
-                "$family does not route a match to $target",
-            )
+            val (match, miss) = route(family)
+            assertEquals(target, match, "a $family match does not reach $target")
+            assertNotEquals(target, miss, "a $family miss still enters $target")
         }
-        assertTrue(
-            bind.substringAfter("instance-of v0, p1, Lyr7/b;").substringBefore("\n\n        :")
-                .contains("if-nez v0, :objects"),
-            "an unknown source does not fall through to the legacy object map",
-        )
+        assertEquals(":objects", route("Lyr7/b;").second, "an unknown source does not fall through to the legacy object map")
 
         val pageBind = bind.substringAfter("\n        :scaled_spans\n").substringBefore("\n        :spans\n")
         assertTrue(
@@ -891,7 +897,7 @@ class SeekbarPatchTest {
                 draw.indexOf(smali("$PLAYED_SECTIONS_CLASS;->boundary:Z")) < draw.indexOf(":rects"),
             "the draw path does not check the boundary mode",
         )
-        assertTrue(Regex("""(?s)boundary:Z.*?if-nez v\d+, :rects""").containsMatchIn(draw), "the boundary dispatch polarity is inverted")
+        assertTrue(Regex("""(?s)boundary:Z.*?if-eqz v\d+, :rects""").containsMatchIn(draw), "the boundary dispatch polarity is inverted")
         assertTrue(
             rect.indexOf(smali("$PLAYED_SECTIONS_CLASS;->drawSpans()V")) < rect.indexOf("\n        :rects"),
             "a boundary source does not reach drawSpans first",
@@ -935,7 +941,7 @@ class SeekbarPatchTest {
         val fallback = draw.substringAfter("\n        :thin_source\n").substringBefore("\n        :thin_read\n")
         assertTrue(fallback.contains("move-object v2, v3"), "the source fallback for the thickness is gone")
         assertTrue(
-            Regex("""(?s)thickHost:Ljava/lang/Object;.*?if-nez v\d+, :thin_source.*?move-object v\d+, v3""")
+            Regex("""(?s)thickHost:Ljava/lang/Object;.*?if-eqz v\d+, :thin_source.*?move-object v\d+, v3""")
                 .containsMatchIn(draw),
             "the host is not preferred over the source for the thickness",
         )

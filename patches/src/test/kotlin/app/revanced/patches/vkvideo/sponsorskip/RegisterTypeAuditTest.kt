@@ -36,8 +36,9 @@ class RegisterTypeAuditTest {
         val descriptor: String,
         val body: List<String>,
         val static: Boolean,
-        val params: Int,
+        val paramWidths: List<Int>,
     ) {
+        val params: Int = paramWidths.sum() + if (static) 0 else 1
         val classDescriptor: String = descriptor
     }
 
@@ -65,17 +66,22 @@ class RegisterTypeAuditTest {
             val signature = start.groupValues[1]
             val body = lines.asSequence().drop(index + 1).takeWhile { !methodEnd.containsMatchIn(it) }.toList()
             val static = " static " in " $signature "
-            val params = descriptorToken.findAll(signature.substringAfter('(').substringBeforeLast(')')).count() +
-                if (static) 0 else 1
-            methods += Method(signature, descriptor, body, static, params)
+            val paramWidths = descriptorToken
+                .findAll(signature.substringAfter('(').substringBeforeLast(')'))
+                .map { width(it.value) }
+                .toList()
+            methods += Method(signature, descriptor, body, static, paramWidths)
             index += 1 + body.size
         }
         return methods
     }
 
+    /** Register words a descriptor occupies: `J`/`D` are two, everything else one. */
+    private fun width(token: String): Int =
+        if (token.startsWith('[')) 1 else if (token == "J" || token == "D") 2 else 1
+
     private fun registersOf(method: Method): Int? {
-        val params = descriptorToken.findAll(method.signature.substringAfter('(').substringBeforeLast(')')).count() +
-            if (method.static) 0 else 1
+        val params = method.params
         val code = method.body.filterNot { it.trim().startsWith('#') }
         val total = code.firstNotNullOfOrNull { registers.find(it)?.groupValues?.get(1)?.toIntOrNull() }
             ?: code.firstNotNullOfOrNull { locals.find(it)?.groupValues?.get(1)?.toIntOrNull() }?.plus(params)
@@ -90,6 +96,7 @@ class RegisterTypeAuditTest {
         forEachMethod { method, total ->
             if (method.static) return@forEachMethod
             val p0 = "v${total - method.params}"
+            fun offset(register: String) = "v${total - method.params + register.drop(1).toInt()}"
            
             for ((offset, raw) in method.body.withIndex()) {
                 val line = raw.trim()
@@ -98,7 +105,11 @@ class RegisterTypeAuditTest {
                 if (line.startsWith("if-") || line.startsWith("invoke") || line.startsWith("goto") ||
                     line.startsWith("return") || line.startsWith("throw") || line.startsWith("filled-new")
                 ) continue
-                if (Regex("""^[\w/-]+\s+$p0(?:,|/|$)""").containsMatchIn(line)) {
+                val destination = Regex("""^[\w/-]+\s+(p?\d+|v\d+)(?:,|/|$)""").find(line)?.groupValues?.get(1)
+                val normalised = destination?.let {
+                    if (it.startsWith('p')) offset(it) else it
+                }
+                if (normalised == p0) {
                     violations += "${method.descriptor} ${method.signature}: ${line.trim()} (line ${offset + 1})"
                 }
             }
@@ -138,6 +149,12 @@ class RegisterTypeAuditTest {
                 continue
             }
             current += position to line
+            if (line.startsWith("if-") || line.startsWith("goto") || line.startsWith("return") ||
+                line.startsWith("throw") || line.startsWith("packed-switch") || line.startsWith("sparse-switch")
+            ) {
+                blocks += current
+                current = mutableListOf()
+            }
         }
         blocks += current
 
@@ -154,9 +171,11 @@ class RegisterTypeAuditTest {
 
         val initial = mutableMapOf<Int, MutableSet<String>>()
         if (!method.static) initial[offset] = mutableSetOf("obj:${method.classDescriptor}")
-        descriptorToken.findAll(method.signature.substringAfter('(').substringBeforeLast(')')).forEachIndexed { index, match ->
-            val register = offset + (if (method.static) 0 else 1) + index
-            initial[register] = mutableSetOf(if (match.value.first() in "ZBCSIJFD") "prim" else "obj:${match.value}")
+        var cursor = offset + (if (method.static) 0 else 1)
+        for (match in descriptorToken.findAll(method.signature.substringAfter('(').substringBeforeLast(')'))) {
+            val descriptor = match.value
+            initial[cursor] = mutableSetOf(if (descriptor.trimStart('[').first() in "ZBCSIJFD") "prim" else "obj:$descriptor")
+            cursor += width(descriptor)
         }
 
         val states = arrayOfNulls<MutableMap<Int, MutableSet<String>>>(blocks.size)
@@ -168,7 +187,7 @@ class RegisterTypeAuditTest {
             val index = work.removeFirst()
             val incoming = states[index] ?: continue
             val state = incoming.mapValuesTo(mutableMapOf()) { it.value.toMutableSet() }
-            var lastReturn = objectType
+            var lastReturn = "Ljava/lang/Object;"
             for ((position, line) in blocks[index]) {
                 if (line.startsWith("invoke")) {
                     returnType.find(line)?.let { lastReturn = it.groupValues[1] }
@@ -194,7 +213,7 @@ class RegisterTypeAuditTest {
                         state[destination] = mutableSetOf(castType.find(line)?.let { "obj:${it.groupValues[1]}" } ?: objectType)
                     opcode.startsWith("move-object") ->
                         state[destination] = state[source]?.toMutableSet() ?: mutableSetOf(objectType)
-                    opcode == "move-result-object" -> state[destination] = mutableSetOf(lastReturn)
+                    opcode == "move-result-object" -> state[destination] = mutableSetOf("obj:$lastReturn")
                     opcode == "aget-object" -> state[destination] = mutableSetOf("obj:?")
                     opcode == "const-class" || opcode == "const-string" -> state[destination] = mutableSetOf(objectType)
                     opcode.startsWith("const") -> {
