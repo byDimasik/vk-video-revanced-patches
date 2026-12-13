@@ -1401,7 +1401,8 @@ private fun skipEngineSmali(): String = """
         iget-wide v8, v7, $SKIP_STATE_CLASS->claim:J
         iget-wide v10, v0, $SKIP_STATE_CLASS->claim:J
         cmp-long v7, v8, v10
-        if-lez v7, :keep
+        # cmp-long is owner-claim minus own-claim: positive means the owner is NEWER.
+        if-gtz v7, :keep
 
         :own
         sput-object v0, $SKIP_ENGINE_CLASS->LAST_OWNER:$SKIP_STATE_CLASS;
@@ -1701,11 +1702,12 @@ private fun skipEngineSmali(): String = """
 
     # Next value of the claim clock. Main thread only, like every state write.
     .method private static nextClaim()J
-        .registers 3
+        .registers 4
 
         sget-wide v0, $SKIP_ENGINE_CLASS->SEQ:J
-        const-wide/16 v1, 0x1
-        add-long/2addr v0, v1
+        # Disjoint pair: const-wide/16 writing into v1 would clobber v0:v1's high half.
+        const-wide/16 v2, 0x1
+        add-long/2addr v0, v2
         sput-wide v0, $SKIP_ENGINE_CLASS->SEQ:J
         return-wide v0
     .end method
@@ -2646,7 +2648,7 @@ private fun skipEngineSmali(): String = """
         if-eq v1, p0, :claim
         iget-object v2, v1, $SKIP_STATE_CLASS->attachView:Landroid/view/View;
         # Another surface: the two states own two surfaces, claiming here churns nothing.
-        if-eq v2, v0, :claim
+        if-ne v2, v0, :claim
         # Same surface: only a strictly newer claim outranks this state.
         iget-wide v4, v1, $SKIP_STATE_CLASS->claim:J
         iget-wide v2, p0, $SKIP_STATE_CLASS->claim:J
@@ -4199,7 +4201,8 @@ private fun seekbarSectionsSmali(): String = """
         # it on purpose (#89): there is nothing newer to compare against.
         invoke-static {}, $SKIP_ENGINE_CLASS;->active()$SKIP_STATE_CLASS;
         move-result-object v3
-        if-eqz v3, :stamp_keep
+        # No live state: leave the stamp alone, nothing newer to compare against.
+        if-eqz v3, :stamp_unchanged
         iget-object v3, v3, $SKIP_STATE_CLASS;->video:Lcom/vk/dto/common/VideoFile;
         iget-object v0, v2, $PLAYED_SECTIONS_CLASS;->stamp:Ljava/lang/Object;
         # if-eq is "equal": the same video keeps the bands, a different one falls through
@@ -4209,6 +4212,8 @@ private fun seekbarSectionsSmali(): String = """
 
         :stamp_keep
         iput-object v3, v2, $PLAYED_SECTIONS_CLASS;->stamp:Ljava/lang/Object;
+
+        :stamp_unchanged
         invoke-virtual {v2, p1}, $PLAYED_SECTIONS_CLASS;->setSource(Landroid/graphics/drawable/Drawable;)V
         invoke-static {v2, p0, p0}, $PLAYED_SECTIONS_CLASS;->geometry(Landroid/graphics/drawable/Drawable;Landroid/view/View;Landroid/view/View;)V
         invoke-virtual {p0, v2}, Landroid/widget/ProgressBar;->setProgressDrawable(Landroid/graphics/drawable/Drawable;)V
@@ -5610,7 +5615,11 @@ private fun skipButtonSmali(): String = """
         iget-wide v4, v1, $SKIP_STATE_CLASS->claim:J
         iget-wide v2, p0, $SKIP_STATE_CLASS->claim:J
         cmp-long v5, v4, v2
+        # if-lez is "not newer" (owner older or equal): the state renders. A newer
+        # owner falls through into the deny.
         if-lez v5, :allow
+        const/4 v0, 0x0
+        return v0
 
         :allow
         const/4 v0, 0x1

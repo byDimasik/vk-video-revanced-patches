@@ -39,7 +39,7 @@ Lapp/revanced/extension/sponsorskip/SkipButton;#show(Lapp/revanced/extension/spo
 Lapp/revanced/extension/sponsorskip/SkipButton;#sized(Landroid/view/View;)Landroid/view/View;	if-eqz,if-lez,if-lez,if-eqz,if-eqz
 Lapp/revanced/extension/sponsorskip/SkipEngine$Main;#run()V	if-eqz,if-eq,if-eq,if-eq,if-eqz,if-eqz,if-ne,if-eqz
 Lapp/revanced/extension/sponsorskip/SkipEngine;#attachedTo(Lp73/a;)Z	if-eqz,if-eqz
-Lapp/revanced/extension/sponsorskip/SkipEngine;#claimFor(Lapp/revanced/extension/sponsorskip/SkipEngine$State;)Z	if-eqz,if-eqz,if-eqz,if-eqz,if-eq,if-eq,if-lez
+Lapp/revanced/extension/sponsorskip/SkipEngine;#claimFor(Lapp/revanced/extension/sponsorskip/SkipEngine$State;)Z	if-eqz,if-eqz,if-eqz,if-eqz,if-eq,if-ne,if-lez
 Lapp/revanced/extension/sponsorskip/SkipEngine;#clear(Lp73/a;)V	if-eqz,if-eqz,if-ne
 Lapp/revanced/extension/sponsorskip/SkipEngine;#dbgState(Lapp/revanced/extension/sponsorskip/SkipEngine$State;)V	if-eqz,if-eqz,if-eqz,if-eqz
 Lapp/revanced/extension/sponsorskip/SkipEngine;#evaluate(Lapp/revanced/extension/sponsorskip/SkipEngine$State;)I	if-eqz,if-eqz,if-eqz,if-eqz,if-eqz,if-ltz,if-lt,if-nez,if-ge,if-nez,if-ltz,if-lez,if-ltz,if-ltz,if-eqz,if-eq,if-ltz,if-eqz,if-eqz
@@ -48,7 +48,7 @@ Lapp/revanced/extension/sponsorskip/SkipEngine;#onMain()Z	if-eq
 Lapp/revanced/extension/sponsorskip/SkipEngine;#onRelease(Lp73/a;)V	if-nez
 Lapp/revanced/extension/sponsorskip/SkipEngine;#onSeek(Ljava/lang/Object;J)V	if-nez,if-eqz
 Lapp/revanced/extension/sponsorskip/SkipEngine;#onVideoChanged(Lp73/a;Lcom/vk/dto/common/VideoFile;)V	if-eqz,if-nez,if-eqz,if-eqz,if-ge,if-ltz,if-eq,if-eqz
-Lapp/revanced/extension/sponsorskip/SkipEngine;#onViewAttached(Lp73/a;Landroid/view/View;)V	if-eqz,if-eqz,if-eqz,if-eqz,if-eq,if-lez,if-nez,if-eqz,if-eqz
+Lapp/revanced/extension/sponsorskip/SkipEngine;#onViewAttached(Lp73/a;Landroid/view/View;)V	if-eqz,if-eqz,if-eqz,if-eqz,if-eq,if-gtz,if-nez,if-eqz,if-eqz
 Lapp/revanced/extension/sponsorskip/SkipEngine;#pairAlive(Lp73/a;Lcom/vk/dto/common/VideoFile;)Z	if-eqz,if-eqz,if-eqz,if-eq
 Lapp/revanced/extension/sponsorskip/SkipEngine;#postMain(Ljava/lang/Runnable;)V	if-eqz
 Lapp/revanced/extension/sponsorskip/SkipEngine;#put(Lp73/a;Lapp/revanced/extension/sponsorskip/SkipEngine$State;)V	if-eqz,if-ne,if-eqz,if-eqz,if-eqz

@@ -950,9 +950,28 @@ class E2eStructuralInvariantsTest {
         assertTrue(publish > 0, "the attach no longer publishes an owner")
         val compare = attach.indexOf(smali("$SKIP_STATE_CLASS->claim:J"))
         assertTrue(compare in 0 until publish, "the attach publishes before comparing claims")
-        val keep = Regex("""if-lez \w+, (:\w+)""").find(attach, compare)
-        assertTrue(keep != null && keep.range.last < publish, "the newer-owner case does not branch past the publish")
+        val keep = Regex("""if-gtz \w+, (:\w+)""").find(attach, compare)
+        assertTrue(keep != null && keep.range.last < publish, "a not-newer claim does not branch past the publish")
         val label = keep!!.groupValues[1]
         assertTrue(attach.indexOf(label, publish) > 0, "the branch target does not skip the publish")
+    }
+
+    @Test
+    fun `the tick claim compares claims only on the very same surface`() {
+        val claim = method(SKIP_ENGINE_CLASS, ".method private static claimFor", "claimFor()")
+        val view = claim.indexOf(smali("$SKIP_STATE_CLASS->attachView:Landroid/view/View;"))
+        assertTrue(view > 0, "claimFor no longer reads the owner's view")
+        // Different surface = both states own theirs; equal surface = reach the compare.
+        assertTrue(
+            Regex("""if-ne [vp]\d+, [vp]\d+, :claim""").containsMatchIn(claim.substring(view)),
+            "a different surface does not claim",
+        )
+        val cmp = claim.indexOf(smali("$SKIP_STATE_CLASS->claim:J"), view)
+        assertTrue(cmp > view, "claimFor does not compare claims")
+        // if-lez is "owner not newer": that is the claim. A newer owner falls through.
+        assertTrue(
+            Regex("""if-lez [vp]\d+, :claim""").containsMatchIn(claim.substring(cmp)),
+            "an older owner does not release the surface",
+        )
     }
 }
