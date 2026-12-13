@@ -222,15 +222,13 @@ class E2eStructuralInvariantsTest {
     @Test
     fun `a tick on a state the controller left kills the chip`() {
         val tick = tick()
-        val probe = tick.indexOf("->videoAlive(")
-        assertTrue(probe > 0, "tick no longer checks the video identity")
+        val probe = tick.indexOf("->current(")
+        assertTrue(probe > 0, "tick no longer resolves the live state")
         val after = tick.substring(probe)
-        assertTrue(Regex("""if-nez v\d+, :\w+""").containsMatchIn(after), "a dead identity does not branch away")
-        assertTrue(
-            after.contains("->onVideoChanged("),
-            "a dead identity is not rebuilt",
-        )
-        assertTrue(tick.indexOf("->evaluate(") > tick.indexOf("->onVideoChanged("), "evaluate runs before the identity rebuild")
+        assertTrue(Regex("""if-eqz v\d+, :\w+""").containsMatchIn(after), "a superseded state does not branch away")
+        assertTrue(after.contains("->hide("), "a superseded state does not hide its chip")
+        assertTrue(after.contains("->stop("), "a superseded state keeps ticking")
+        assertTrue(tick.indexOf("->evaluate(") > tick.indexOf("->current("), "evaluate runs before the live gate")
     }
 
     @Test
@@ -267,11 +265,12 @@ class E2eStructuralInvariantsTest {
     }
 
     @Test
-    fun `pairAlive compares identity, not equality`() {
+    fun `the video key carries owner id and video id`() {
         val engine = sponsorSkipSources()[SKIP_ENGINE_CLASS]!!
-        val pair = engine.substringAfter(".method private static pairAlive").substringBefore(".end method")
-        assertTrue(pair.contains("if-eq v0, p1, :yes"), "pairAlive no longer compares identity")
-        assertTrue(pair.contains("->B:Lcom/vk/dto/common/VideoFile;"), "pairAlive does not read the controller field")
+        val key = engine.substringAfter(".method private static vidKey").substringBefore(".end method")
+        assertTrue(key.contains("->l0()I"), "the key ignores the video id")
+        assertTrue(key.contains("->P0()Lcom/vk/dto/common/id/UserId;"), "the key ignores the owner id")
+        assertTrue(key.contains("shl-long/2addr"), "the owner id is not shifted above the video id")
         val stale = engine.substringAfter(".method private static stale").substringBefore(".end method")
         assertTrue(stale.contains("->remove(Ljava/lang/Object;)"), "stale does not drop the map entry")
         assertTrue(stale.contains(smali("$SKIP_ENGINE_CLASS;->stop(")), "stale does not stop the state")
@@ -824,40 +823,30 @@ class E2eStructuralInvariantsTest {
         assertTrue(spans.contains("if-lt v2, v3, :done"), "the two-boundary floor is inverted")
     }
 
-    // ---- #123 (a recycled surface must not keep the previous video's chip/bands) ----
+    // ---- #124 (a recycled surface must not keep the previous video's chip/bands) ----
 
     @Test
-    fun `a new build claims the surface it stored`() {
+    fun `put publishes the new build as the active state`() {
         val put = method(SKIP_ENGINE_CLASS, ".method private static put", "put()")
-        val attach = put.indexOf(smali("$SKIP_STATE_CLASS;->attachView:Landroid/view/View;"))
-        assertTrue(attach > 0, "put never claims an attach view, so a recycled surface stays with the old state")
-        assertTrue(put.contains(smali("$SKIP_ENGINE_CLASS;->LAST_OWNER:$SKIP_STATE_CLASS")), "put does not publish the new build as the owner")
-        val guard = put.indexOf("->isAttachedToWindow()Z")
-        assertTrue(guard in 0 until attach, "put claims a detached view")
-        assertTrue(Regex("""if-eqz v\d+, :\w+""").containsMatchIn(put.substring(guard)), "the attached guard does not branch away")
+        assertTrue(put.contains(smali("$SKIP_ENGINE_CLASS;->ACTIVE:$SKIP_STATE_CLASS")), "put does not publish the new build")
+        assertTrue(put.contains("->hide("), "put leaves the previous chip standing")
+        assertTrue(put.contains(smali("$SKIP_STATE_CLASS->view:Landroid/view/View;")), "put skips seeding the resolved surface")
     }
 
     @Test
-    fun `a reused bar wrapper drops the previous video's bands`() {
+    fun `draw re-reads the live state's segments on every paint`() {
+        val draw = method(PLAYED_SECTIONS_CLASS, ".method public draw", "draw()")
+        val live = draw.indexOf(smali("$SKIP_ENGINE_CLASS;->active()$SKIP_STATE_CLASS;"))
+        val adopt = draw.indexOf(smali("$PLAYED_SECTIONS_CLASS;->segments:$SEGMENT_ARRAY"))
+        assertTrue(live > 0 && adopt > live, "draw no longer adopts the live state's segments")
+        assertTrue(!draw.contains("stamp"), "draw still writes a per-bar stamp")
+    }
+
+    @Test
+    fun `a reused bar wrapper needs no identity check`() {
         val attach = method(SEEK_SECTIONS_CLASS, ".method private static attach", "attach()")
-        val live = attach.indexOf(smali("$SKIP_ENGINE_CLASS;->active()$SKIP_STATE_CLASS;"))
-        val videoRead = attach.indexOf(smali("$SKIP_STATE_CLASS;->video:Lcom/vk/dto/common/VideoFile;"))
-        val stampRead = attach.indexOf(smali("$PLAYED_SECTIONS_CLASS;->stamp:Ljava/lang/Object;"))
-        val clear = attach.indexOf(smali("$PLAYED_SECTIONS_CLASS;->clearCache()V"))
-        assertTrue(live in 0 until videoRead, "attach reuses a cached wrapper without reading the live state")
-        assertTrue(videoRead in 0 until stampRead, "the cached wrapper is reused without the video identity check")
-        assertTrue(stampRead in 0 until clear, "the identity check does not precede the drop")
-        // Compare the two registers the reads filled, so the operand roles are pinned.
-        val videoReg = Regex("""iget-object (v\d+), v\d+, \S*SkipEngine.+;->video:Lcom/vk/dto/common/VideoFile;""").find(attach)!!.groupValues[1]
-        val stampReg = Regex("""iget-object (v\d+), v\d+, \S*PlayedSections;->stamp:""").find(attach)!!.groupValues[1]
-        val branch = Regex("""if-(\w+) $videoReg, $stampReg, :(\w+)""").find(attach, stampRead)!!
-        // Equality is the SAME video, which must skip the drop: anything but if-eq keeps nothing.
-        assertEquals("eq", branch.groupValues[1], "the same-video case does not reach the keep label")
-        val fallThrough = attach.substring(branch.range.last, clear)
-        assertTrue(!fallThrough.contains(smali("$PLAYED_SECTIONS_CLASS;->clearCache()V")), "the drop sits in the branch path, not on the fall-through")
-        val label = branch.groupValues[2]
-        val keep = Regex("(?m)^\\s*:$label\\s*$").find(attach, branch.range.last)!!.range.first
-        assertTrue(clear in branch.range.last..keep, "the changed-identity path does not reach the drop before :$label")
+        assertTrue(attach.contains("->setSource("), "attach no longer re-sources the cached wrapper")
+        assertTrue(!attach.contains(smali("$PLAYED_SECTIONS_CLASS;->stamp:Ljava/lang/Object;")), "attach still compares a stamp")
     }
 
     @Test
@@ -876,102 +865,39 @@ class E2eStructuralInvariantsTest {
     }
 
     @Test
-    fun `draw records the video its band cache belongs to`() {
-        val draw = method(PLAYED_SECTIONS_CLASS, ".method public draw", "draw()")
-        val adopt = draw.indexOf(smali("$PLAYED_SECTIONS_CLASS;->segments:$SEGMENT_ARRAY"))
-        val stamp = draw.indexOf(smali("$PLAYED_SECTIONS_CLASS;->stamp:Ljava/lang/Object;"))
-        assertTrue(adopt > 0 && stamp > adopt, "draw fills the cache without stamping its video")
-    }
-
-    @Test
     fun `tick hides the non-owner, not the owner`() {
         val tick = method(SKIP_ENGINE_CLASS, ".method public static tick", "tick()")
-        val own = tick.indexOf("->claimFor(")
+        val own = tick.indexOf("->current(")
         val reg = Regex("""move-result (v\d+)""").find(tick.substring(own))!!.groupValues[1]
         val branch = Regex("""if-\w+ $reg, :\w+""").find(tick.substring(own))!!
-        // if-eqz = "zero" = the non-owner; a nonzero (the owner) must fall through to evaluate.
-        assertTrue(branch.value.startsWith("if-eqz $reg,"), "the ownership gate is inverted")
+        // if-nez = nonzero = the owner; a zero (superseded state) must branch into hide.
+        assertTrue(branch.value.startsWith("if-nez $reg,"), "the live-state gate is inverted")
         assertTrue(tick.substring(own).contains("->evaluate("), "the owner path no longer reaches evaluate")
     }
 
     @Test
-    fun `owns vetoes only a newer owner of the very same view`() {
+    fun `owns is the live-state check plus an attached resolved view`() {
         val owns = method(SKIP_BUTTON_CLASS, ".method public static owns", "owns()")
+        val live = owns.indexOf("->current(")
+        assertTrue(live > 0, "owns does not consult the live state")
         val view = owns.indexOf(smali("$SKIP_STATE_CLASS;->view:Landroid/view/View;"))
-        assertTrue(view > 0, "owns no longer reads the resolved view")
-        // A resolved view that is not the attach view is denied outright.
-        val mismatch = Regex("""if-ne [vp]\d+, [vp]\d+, :deny""").find(owns, view)
-        assertTrue(mismatch != null, "owns admits a state that resolved another surface")
-
-        // The owner hand-over: no owner and "this state is the owner" are the only allows
-        // taken before the comparison; a DIFFERENT owner must fall through to it.
-        val owner = owns.indexOf(smali("$SKIP_ENGINE_CLASS;->LAST_OWNER:$SKIP_STATE_CLASS"), view)
-        val noOwner = Regex("""if-eqz [vp]\d+, :allow""").find(owns, owner)
-        assertTrue(noOwner != null, "a missing owner does not allow")
-        val self = Regex("""if-eq [vp]\d+, [vp]\d+, :allow""").find(owns, noOwner!!.range.last)
-        assertTrue(self != null, "the state's own ownership does not allow (a different owner is allowed instead)")
-
-        // The veto itself: the owner's attach view EQUAL to this one denies, another allows.
-        val cmp = Regex("""iget-object v\d+, v\d+, \S*SkipEngine.+;->attachView:""").find(owns, self!!.range.last)
-        assertTrue(cmp != null, "the owner's view is not compared")
-        // Equal view falls through to the claim compare; a different view allows.
-        assertTrue(
-            Regex("""if-ne [vp]\d+, [vp]\d+, :allow""").containsMatchIn(owns.substring(cmp!!.range.last)),
-            "a different owner view does not allow",
-        )
+        assertTrue(view > live, "owns does not read the resolved view after the live gate")
+        assertTrue(owns.contains("->isAttachedToWindow()Z"), "owns admits a detached surface")
+        assertTrue(!owns.contains("LAST_OWNER"), "owns still reads a stored owner")
+        assertTrue(!owns.contains("claim:J"), "owns still compares claims")
     }
 
     @Test
-    fun `owns vetoes only by claim, an older owner yields`() {
-        val owns = method(SKIP_BUTTON_CLASS, ".method public static owns", "owns()")
-        val deny = owns.indexOf(":deny")
-        val ownerClaim = owns.indexOf(smali("LAST_OWNER:$SKIP_STATE_CLASS"))
-        val stateClaim = owns.indexOf(smali("$SKIP_STATE_CLASS->claim:J"), ownerClaim)
-        assertTrue(ownerClaim > 0 && stateClaim > ownerClaim, "the claim compare does not read owner then state")
-        // if-lez = the owner is not newer -> the state renders (allow, which precedes :deny).
-        val branch = Regex("""if-lez [vp]\d+, :(\w+)""").find(owns, stateClaim)
-        assertTrue(branch != null, "the claim compare does not branch")
-        assertTrue(!branch!!.groupValues[1].contains("deny"), "an older owner still denies")
-    }
-
-    @Test
-    fun `a hand-off stamps the new build before publishing it`() {
-        val change = method(SKIP_ENGINE_CLASS, ".method public static onVideoChanged", "onVideoChanged()")
-        val claim = change.indexOf(smali("$SKIP_STATE_CLASS->claim:J"))
-        val put = change.indexOf("->put(")
-        assertTrue(claim > 0, "the hand-off does not stamp a claim")
-        assertTrue(claim < put, "the claim is stamped after the surface is already published")
-    }
-
-    @Test
-    fun `an attach does not hand the surface back to an older claim`() {
-        val attach = method(SKIP_ENGINE_CLASS, ".method public static onViewAttached", "onViewAttached()")
-        val publish = attach.indexOf(smali("sput-object"))
-        assertTrue(publish > 0, "the attach no longer publishes an owner")
-        val compare = attach.indexOf(smali("$SKIP_STATE_CLASS->claim:J"))
-        assertTrue(compare in 0 until publish, "the attach publishes before comparing claims")
-        val keep = Regex("""if-gtz \w+, (:\w+)""").find(attach, compare)
-        assertTrue(keep != null && keep.range.last < publish, "a not-newer claim does not branch past the publish")
-        val label = keep!!.groupValues[1]
-        assertTrue(attach.indexOf(label, publish) > 0, "the branch target does not skip the publish")
-    }
-
-    @Test
-    fun `the tick claim compares claims only on the very same surface`() {
-        val claim = method(SKIP_ENGINE_CLASS, ".method private static claimFor", "claimFor()")
-        val view = claim.indexOf(smali("$SKIP_STATE_CLASS->attachView:Landroid/view/View;"))
-        assertTrue(view > 0, "claimFor no longer reads the owner's view")
-        // Different surface = both states own theirs; equal surface = reach the compare.
-        assertTrue(
-            Regex("""if-ne [vp]\d+, [vp]\d+, :claim""").containsMatchIn(claim.substring(view)),
-            "a different surface does not claim",
-        )
-        val cmp = claim.indexOf(smali("$SKIP_STATE_CLASS->claim:J"), view)
-        assertTrue(cmp > view, "claimFor does not compare claims")
-        // if-lez is "owner not newer": that is the claim. A newer owner falls through.
-        assertTrue(
-            Regex("""if-lez [vp]\d+, :claim""").containsMatchIn(claim.substring(cmp)),
-            "an older owner does not release the surface",
-        )
+    fun `a hand-off resolves segments by video identity on the tick`() {
+        val tick = method(SKIP_ENGINE_CLASS, ".method public static tick", "tick()")
+        val video = tick.indexOf(smali("$SKIP_ENGINE_CLASS;->videoOf("))
+        val segs = tick.indexOf(smali("$SKIP_ENGINE_CLASS;->segmentsFor("))
+        assertTrue(video > 0, "tick does not resolve the controller's live video")
+        assertTrue(segs > video, "tick does not look the segments up for that video")
+        val used = tick.indexOf(smali("$SKIP_ENGINE_CLASS;->usesFor("))
+        assertTrue(used > segs, "tick does not bind the per-id consumption flags")
+        val declared = sponsorSkipSources()[SKIP_ENGINE_CLASS]!!
+        assertTrue(declared.contains(".field private static final SEGS:Ljava/util/HashMap;"), "no id-keyed segment map")
+        assertTrue(declared.contains(".field private static final USED:Ljava/util/HashMap;"), "no id-keyed consumption map")
     }
 }

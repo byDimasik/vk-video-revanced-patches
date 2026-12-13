@@ -142,8 +142,8 @@ internal val requiredMethods = mapOf(
     SKIP_ENGINE_CLASS to listOf(
         "onVideoChanged:2", "onViewAttached:2", "onRelease:1", "tick:1", "onSeek:2", "skip:3",
         "rememberView:2", "viewOf:1", "redraw:1", "stateOf:1", "put:2", "clear:1", "stop:1", "active:0", "rearm:2",
-        "reload:1", "rememberVideo:2", "videoOf:1", "truthVideo:2", "postVideo:2", "rememberBar:1", "findBar:2", "track:1", "revive:0", "onMain:0", "mainHandler:0", "postMain:1", "trace:2", "log:1", "logInt:2",
-        "pairAlive:2", "videoAlive:2", "attachedTo:1", "stale:2", "surfaceOf:1", "claimFor:1", "nextClaim:0",
+        "rememberVideo:2", "videoOf:1", "truthVideo:2", "postVideo:2", "rememberBar:1", "findBar:2", "track:1", "revive:0", "onMain:0", "mainHandler:0", "postMain:1", "trace:2", "log:1", "logInt:2",
+        "attachedTo:1", "stale:2", "surfaceOf:1", "current:1", "vidKey:1", "segmentsFor:1", "usesFor:1",
     ),
     SKIP_MAIN_CLASS to listOf("<init>:5", "run:0"),
     SKIP_BUTTON_CLASS to listOf("show:2", "hide:1", "dp:2", "minWidth:2", "place:1", "textColor:0", "anchorOf:1", "follow:1", "onPage:1", "owns:1", "indexAt:1", "dbg:4"),
@@ -156,16 +156,16 @@ internal val requiredMethods = mapOf(
 
 /** Added fields that a stale generation of the class can miss; methods alone do not catch them. */
 internal val requiredFields = mapOf(
-    SKIP_ENGINE_CLASS to listOf("MAIN", "VIDEOS", "BAR", "SEQ"),
+    SKIP_ENGINE_CLASS to listOf("MAIN", "VIDEOS", "BAR", "SEGS", "USED", "EMPTY"),
     SEEK_SECTIONS_CLASS to listOf("CACHE"),
     SKIP_MAIN_CLASS to listOf("op", "state", "controller", "video", "target"),
     SKIP_STATE_CLASS to listOf(
-        "view", "attachView", "button", "listener", "listenerView", "buttonView", "listenerContainer",
+        "view", "button", "listener", "listenerView", "buttonView", "listenerContainer",
         "anchor", "bar", "anchorX", "anchorY", "lastIndex",
         "lastToastMs", "lastPosMs", "settleEndMs", "settleTicks", "stallTicks", "frozen",
-        "lastChangeMs", "emptyUntil", "deadTicks", "chipTicks", "detached", "seenPos", "video", "claim",
+        "lastChangeMs", "emptyUntil", "deadTicks", "chipTicks", "detached", "seenPos", "video",
     ),
-    PLAYED_SECTIONS_CLASS to listOf("strength", "track", "fractionEnd", "boundary", "stamp"),
+    PLAYED_SECTIONS_CLASS to listOf("strength", "track", "fractionEnd", "boundary"),
 )
 
 private fun categorySmali(): String = """
@@ -746,7 +746,6 @@ private fun skipStateSmali(): String = """
     .field public tick:Ljava/lang/Runnable;
     .field public button:Landroid/widget/TextView;
     .field public view:Landroid/view/View;
-    .field public attachView:Landroid/view/View;
     .field public listener:Landroid/view/View${'$'}OnLayoutChangeListener;
     .field public listenerView:Landroid/view/View;
     .field public buttonView:Landroid/view/View;
@@ -768,11 +767,8 @@ private fun skipStateSmali(): String = """
     .field public detached:Z
     .field public frozen:Z
     .field public seenPos:Z
+    # The controller's live video, refreshed by every tick; never an identity anchor.
     .field public video:Lcom/vk/dto/common/VideoFile;
-    # Monotonic claim counter: the engine's SEQ at the video hand-off that built this
-    # state. A surface is owned by the NEWEST claim, not by the last writer — a late
-    # attach of an older state on a recycled view must not steal it back (#124).
-    .field public claim:J
 
     .method public constructor <init>(Lp73/a;$SEGMENT_ARRAY[ZLandroid/os/Handler;Ljava/lang/Runnable;)V
         .registers 7
@@ -798,8 +794,6 @@ private fun skipStateSmali(): String = """
         iput-boolean p1, p0, $SKIP_STATE_CLASS->detached:Z
         iput-boolean p1, p0, $SKIP_STATE_CLASS->frozen:Z
         iput-boolean p1, p0, $SKIP_STATE_CLASS->seenPos:Z
-        const-wide/16 p1, 0x0
-        iput-wide p1, p0, $SKIP_STATE_CLASS->claim:J
         return-void
     .end method
 """.trimIndent()
@@ -884,7 +878,6 @@ private fun skipMainSmali(): String = """
         const/4 v0, 0x0
         iput-object v0, v1, $SKIP_STATE_CLASS->button:Landroid/widget/TextView;
         iput-object v0, v1, $SKIP_STATE_CLASS->view:Landroid/view/View;
-        iput-object v0, v1, $SKIP_STATE_CLASS->attachView:Landroid/view/View;
 
         :return
         return-void
@@ -934,12 +927,12 @@ private fun skipEngineSmali(): String = """
     .field private static final MAIN:Landroid/os/Handler;
     .field private static volatile LAST_VIEW:Landroid/view/View;
     .field private static ACTIVE:$SKIP_STATE_CLASS;
-    # Public: SkipButton.owns() reads it across classes; `private` is an
-    # IllegalAccessError under ART (invisible to JVM tests) (#124 device round).
-    .field public static LAST_OWNER:$SKIP_STATE_CLASS;
-    # Claim clock: bumped once per video hand-off. Ownership is decided by the newest
-    # claim, never by whoever wrote LAST_OWNER last (#124).
-    .field private static SEQ:J
+    # Segments are keyed by video identity (owner id + video id), not held by a state
+    # or a surface: every tick resolves its controller's live video and looks the
+    # segments up, so nothing stale can survive a video change or a recycled view.
+    .field private static final SEGS:Ljava/util/HashMap;
+    .field private static final USED:Ljava/util/HashMap;
+    .field public static final EMPTY:$SEGMENT_ARRAY
 
     .method static constructor <clinit>()V
         .registers 2
@@ -958,6 +951,15 @@ private fun skipEngineSmali(): String = """
         new-instance v0, Ljava/util/WeakHashMap;
         invoke-direct {v0}, Ljava/util/WeakHashMap;-><init>()V
         sput-object v0, $SKIP_ENGINE_CLASS->VIDEOS:Ljava/util/WeakHashMap;
+        new-instance v0, Ljava/util/HashMap;
+        invoke-direct {v0}, Ljava/util/HashMap;-><init>()V
+        sput-object v0, $SKIP_ENGINE_CLASS->SEGS:Ljava/util/HashMap;
+        new-instance v0, Ljava/util/HashMap;
+        invoke-direct {v0}, Ljava/util/HashMap;-><init>()V
+        sput-object v0, $SKIP_ENGINE_CLASS->USED:Ljava/util/HashMap;
+        const/4 v0, 0x0
+        new-array v0, v0, [$SEGMENT_CLASS
+        sput-object v0, $SKIP_ENGINE_CLASS->EMPTY:$SEGMENT_ARRAY
         return-void
     .end method
 
@@ -1236,88 +1238,17 @@ private fun skipEngineSmali(): String = """
         invoke-static {v10}, $SKIP_ENGINE_CLASS;->log(Ljava/lang/String;)V
         const-string v10, "enabled"
         invoke-static {v10}, $SKIP_ENGINE_CLASS;->log(Ljava/lang/String;)V
-        invoke-interface {v1}, Lcom/vk/dto/common/VideoFile;->getDuration()I
-        move-result v3
-        new-instance v10, Ljava/lang/StringBuilder;
-        const-string v11, "dur="
-        invoke-direct {v10, v11}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
-        invoke-virtual {v10, v3}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
-        invoke-virtual {v10}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
-        move-result-object v10
-        invoke-static {v10}, $SKIP_ENGINE_CLASS;->log(Ljava/lang/String;)V
-        invoke-interface {v1}, Lcom/vk/dto/common/VideoFile;->k3()Ljava/util/List;
-        move-result-object v10
-        new-instance v11, Ljava/lang/StringBuilder;
-        const-string v12, "episodes="
-        invoke-direct {v11, v12}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
-        invoke-virtual {v11, v10}, Ljava/lang/StringBuilder;->append(Ljava/lang/Object;)Ljava/lang/StringBuilder;
-        invoke-virtual {v11}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
-        move-result-object v11
-        invoke-static {v11}, $SKIP_ENGINE_CLASS;->log(Ljava/lang/String;)V
-        int-to-long v3, v3
-        const-wide/16 v6, 0x3e8
-        mul-long/2addr v3, v6
-        invoke-static {v1, v3, v4}, $EPISODES_CLASS;->read(Lcom/vk/dto/common/VideoFile;J)$SEGMENT_ARRAY
-        move-result-object v5
-        array-length v6, v5
-        new-instance v10, Ljava/lang/StringBuilder;
-        const-string v11, "segments="
-        invoke-direct {v10, v11}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
-        invoke-virtual {v10, v6}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
-        invoke-virtual {v10}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
-        move-result-object v10
-        invoke-static {v10}, $SKIP_ENGINE_CLASS;->log(Ljava/lang/String;)V
-        invoke-interface {v1}, Lcom/vk/dto/common/VideoFile;->P0()Lcom/vk/dto/common/id/UserId;
-        move-result-object v7
-        if-eqz v7, :clear
-        invoke-virtual {v7}, Lcom/vk/dto/common/id/UserId;->c()J
-        move-result-wide v8
-
-        const/4 v2, 0x0
-        const/4 v1, 0x0
-        const/4 v11, 0x0
-
-        :classify
-        if-ge v11, v6, :classified
-        aget-object v7, v5, v11
-        iget-object v10, v7, $SEGMENT_CLASS->name:Ljava/lang/String;
-        iget-wide v12, v7, $SEGMENT_CLASS->startMs:J
-        iget-wide v14, v7, $SEGMENT_CLASS->endMs:J
-        invoke-static/range {v8 .. v15}, $RULES_CLASS;->classify(JLjava/lang/String;IJJ)I
-        move-result v10
-        if-ltz v10, :next
-        iput v10, v7, $SEGMENT_CLASS->category:I
-        add-int/lit8 v2, v2, 0x1
-        invoke-static {v10}, $BEHAVIOR_STORE_CLASS;->getBehavior(I)I
-        move-result v7
-        const/4 v14, 0x2
-        if-eq v7, v14, :next
-        const/4 v1, 0x1
-
-        :next
-        add-int/lit8 v11, v11, 0x1
-        goto :classify
-
-        :classified
-        new-instance v10, Ljava/lang/StringBuilder;
-        const-string v11, "kept="
-        invoke-direct {v10, v11}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
-        invoke-virtual {v10, v2}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
-        const-string v11, " enabled="
-        invoke-virtual {v10, v11}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
-        invoke-virtual {v10, v1}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
-        invoke-virtual {v10}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
-        move-result-object v10
-        invoke-static {v10}, $SKIP_ENGINE_CLASS;->log(Ljava/lang/String;)V
-
+        # Segments are not built here: every tick resolves them from the controller's
+        # live video id. This state starts empty and fills on its first tick.
         new-instance v2, Landroid/os/Handler;
         invoke-static {}, Landroid/os/Looper;->getMainLooper()Landroid/os/Looper;
         move-result-object v3
         invoke-direct {v2, v3}, Landroid/os/Handler;-><init>(Landroid/os/Looper;)V
-        new-array v3, v6, [Z
+        const/4 v3, 0x0
+        new-array v3, v3, [Z
         new-instance v10, $SKIP_STATE_CLASS;
         move-object v11, v0
-        move-object v12, v5
+        sget-object v12, $SKIP_ENGINE_CLASS->EMPTY:$SEGMENT_ARRAY
         move-object v13, v3
         move-object v14, v2
         const/4 v15, 0x0
@@ -1345,12 +1276,6 @@ private fun skipEngineSmali(): String = """
         invoke-static {v0, v12}, $SKIP_ENGINE_CLASS;->rememberView(Lp73/a;Landroid/view/View;)V
 
         :attached
-        # Stamp the build with a fresh claim before it is published; put() then
-        # hands the surface over. The stamp is what keeps a late attach of an older
-        # state from stealing the recycled view back (#124).
-        invoke-static {}, $SKIP_ENGINE_CLASS;->nextClaim()J
-        move-result-wide v6
-        iput-wide v6, v10, $SKIP_STATE_CLASS->claim:J
         invoke-static {v0, v10}, $SKIP_ENGINE_CLASS;->put(Lp73/a;$SKIP_STATE_CLASS;)V
         const-wide/16 v4, 0xfa
         invoke-virtual {v2, v11, v4, v5}, Landroid/os/Handler;->postDelayed(Ljava/lang/Runnable;J)Z
@@ -1388,26 +1313,9 @@ private fun skipEngineSmali(): String = """
         move-result-object v0
         invoke-static {p0, p1}, $SKIP_ENGINE_CLASS;->rememberView(Lp73/a;Landroid/view/View;)V
         if-eqz v0, :rebuild
-        iput-object p1, v0, $SKIP_STATE_CLASS->attachView:Landroid/view/View;
+        # No owner to publish: the next tick recomputes ownership from the ACTIVE
+        # controller. The attach only records the surface and folds now.
         iput-object p1, v0, $SKIP_STATE_CLASS->view:Landroid/view/View;
-        # A re-bound recycled item attaches the view for the OLD controller first; the
-        # video hand-off comes after. Publishing unconditionally let that older state
-        # steal the surface back from the just-built new state and veto it forever
-        # (2 of 3 legit re-opens armed no chip, #124). Only a not-older claim may take
-        # the surface here.
-        sget-object v7, $SKIP_ENGINE_CLASS->LAST_OWNER:$SKIP_STATE_CLASS;
-        if-eqz v7, :own
-        if-eq v7, v0, :own
-        iget-wide v8, v7, $SKIP_STATE_CLASS->claim:J
-        iget-wide v10, v0, $SKIP_STATE_CLASS->claim:J
-        cmp-long v7, v8, v10
-        # cmp-long is owner-claim minus own-claim: positive means the owner is NEWER.
-        if-gtz v7, :keep
-
-        :own
-        sput-object v0, $SKIP_ENGINE_CLASS->LAST_OWNER:$SKIP_STATE_CLASS;
-
-        :keep
         # The attach event is the fold trigger: re-parent and re-measure right here,
         # not on the next 250ms tick, so a mini hand-off cannot lose the race to the
         # stale surface the previous tick remembered.
@@ -1444,11 +1352,7 @@ private fun skipEngineSmali(): String = """
         invoke-static {p0}, $SKIP_ENGINE_CLASS;->stateOf(Lp73/a;)$SKIP_STATE_CLASS;
         move-result-object v0
         if-eqz v0, :rebuild_post
-        iput-object p1, v0, $SKIP_STATE_CLASS->attachView:Landroid/view/View;
         iput-object p1, v0, $SKIP_STATE_CLASS->view:Landroid/view/View;
-        # Same rule as the attached path: the rebuild already published its own,
-        # newer claim, so nothing to decide here.
-        sput-object v0, $SKIP_ENGINE_CLASS->LAST_OWNER:$SKIP_STATE_CLASS;
 
         :rebuild_post
         new-instance v1, $SKIP_MAIN_CLASS;
@@ -1680,44 +1584,167 @@ private fun skipEngineSmali(): String = """
         return-object p1
     .end method
 
-    # Whether [video] is still the controller's live video. Identity, not equals():
-    # onVideoChanged stores the very object the hand-off put into the controller field.
-    # A null on either side cannot be judged and reads as alive (#103).
-    .method private static pairAlive(Lp73/a;Lcom/vk/dto/common/VideoFile;)Z
-        .registers 4
+    # Identity of a video: owner id in the high half, video id in the low half. The
+    # pair survives a fresh VideoFile instance for the same video; the instance
+    # identity does not.
+    .method private static vidKey(Lcom/vk/dto/common/VideoFile;)J
+        .registers 8
 
-        if-eqz p1, :yes
-        if-eqz p0, :yes
-        check-cast p0, Lcom/vk/libvideo/autoplay/VideoAutoPlay;
-        iget-object v0, p0, Lcom/vk/libvideo/autoplay/VideoAutoPlay;->B:Lcom/vk/dto/common/VideoFile;
-        if-eqz v0, :yes
-        if-eq v0, p1, :yes
-        const/4 v0, 0x0
-        return v0
+        const-wide/16 v0, 0x0
+        if-eqz p0, :return
+        invoke-interface {p0}, Lcom/vk/dto/common/VideoFile;->l0()I
+        move-result v2
+        int-to-long v2, v2
+        const-wide/16 v4, 0xffffffff
+        and-long/2addr v2, v4
+        invoke-interface {p0}, Lcom/vk/dto/common/VideoFile;->P0()Lcom/vk/dto/common/id/UserId;
+        move-result-object v4
+        if-eqz v4, :no_owner
+        invoke-virtual {v4}, Lcom/vk/dto/common/id/UserId;->c()J
+        move-result-wide v4
+        const/16 v6, 0x20
+        shl-long/2addr v4, v6
+        or-long/2addr v2, v4
 
-        :yes
-        const/4 v0, 0x1
-        return v0
-    .end method
+        :no_owner
+        move-wide v0, v2
 
-    # Next value of the claim clock. Main thread only, like every state write.
-    .method private static nextClaim()J
-        .registers 4
-
-        sget-wide v0, $SKIP_ENGINE_CLASS->SEQ:J
-        # Disjoint pair: const-wide/16 writing into v1 would clobber v0:v1's high half.
-        const-wide/16 v2, 0x1
-        add-long/2addr v0, v2
-        sput-wide v0, $SKIP_ENGINE_CLASS->SEQ:J
+        :return
         return-wide v0
     .end method
 
-    .method private static videoAlive($SKIP_STATE_CLASS;Lp73/a;)Z
-        .registers 4
+    # The segments of [video], built once per video identity and cached by key. An
+    # empty read is not cached, so the next tick retries until the episodes arrive.
+    .method private static segmentsFor(Lcom/vk/dto/common/VideoFile;)$SEGMENT_ARRAY
+        .registers 16
+        .param p0, "video"
 
-        iget-object v0, p0, $SKIP_STATE_CLASS->video:Lcom/vk/dto/common/VideoFile;
-        invoke-static {p1, v0}, $SKIP_ENGINE_CLASS;->pairAlive(Lp73/a;Lcom/vk/dto/common/VideoFile;)Z
-        move-result v0
+        if-eqz p0, :empty
+        invoke-static {p0}, $SKIP_ENGINE_CLASS;->vidKey(Lcom/vk/dto/common/VideoFile;)J
+        move-result-wide v0
+        new-instance v2, Ljava/lang/Long;
+        invoke-direct {v2, v0, v1}, Ljava/lang/Long;-><init>(J)V
+        sget-object v3, $SKIP_ENGINE_CLASS->SEGS:Ljava/util/HashMap;
+        monitor-enter v3
+        invoke-virtual {v3, v2}, Ljava/util/HashMap;->get(Ljava/lang/Object;)Ljava/lang/Object;
+        move-result-object v4
+        check-cast v4, $SEGMENT_ARRAY
+        monitor-exit v3
+        if-nez v4, :return_hit
+
+        invoke-interface {p0}, Lcom/vk/dto/common/VideoFile;->getDuration()I
+        move-result v4
+        int-to-long v4, v4
+        const-wide/16 v6, 0x3e8
+        mul-long/2addr v4, v6
+        invoke-static {p0, v4, v5}, $EPISODES_CLASS;->read(Lcom/vk/dto/common/VideoFile;J)$SEGMENT_ARRAY
+        move-result-object v5
+        array-length v6, v5
+        if-eqz v6, :empty
+
+        const/4 v7, 0x0
+        invoke-interface {p0}, Lcom/vk/dto/common/VideoFile;->P0()Lcom/vk/dto/common/id/UserId;
+        move-result-object v4
+        if-eqz v4, :no_owner
+        invoke-virtual {v4}, Lcom/vk/dto/common/id/UserId;->c()J
+        move-result-wide v8
+        goto :owner_ok
+
+        :no_owner
+        const-wide/16 v8, 0x0
+
+        :owner_ok
+        const/4 v11, 0x0
+
+        :classify
+        if-ge v11, v6, :classified
+        aget-object v2, v5, v11
+        iget-object v10, v2, $SEGMENT_CLASS->name:Ljava/lang/String;
+        iget-wide v12, v2, $SEGMENT_CLASS->startMs:J
+        iget-wide v14, v2, $SEGMENT_CLASS->endMs:J
+        invoke-static/range {v8 .. v15}, $RULES_CLASS;->classify(JLjava/lang/String;IJJ)I
+        move-result v4
+        if-ltz v4, :next
+        iput v4, v2, $SEGMENT_CLASS->category:I
+        add-int/lit8 v7, v7, 0x1
+
+        :next
+        add-int/lit8 v11, v11, 0x1
+        goto :classify
+
+        :classified
+        if-eqz v7, :empty
+        new-array v4, v6, [Z
+        sget-object v2, $SKIP_ENGINE_CLASS->SEGS:Ljava/util/HashMap;
+        monitor-enter v2
+        invoke-static {p0}, $SKIP_ENGINE_CLASS;->vidKey(Lcom/vk/dto/common/VideoFile;)J
+        move-result-wide v0
+        new-instance v3, Ljava/lang/Long;
+        invoke-direct {v3, v0, v1}, Ljava/lang/Long;-><init>(J)V
+        invoke-virtual {v2, v3, v5}, Ljava/util/HashMap;->put(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+        sget-object v0, $SKIP_ENGINE_CLASS->USED:Ljava/util/HashMap;
+        invoke-virtual {v0, v3, v4}, Ljava/util/HashMap;->put(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+        monitor-exit v2
+        return-object v5
+
+        :return_hit
+        return-object v4
+
+        :empty
+        sget-object v0, $SKIP_ENGINE_CLASS->EMPTY:$SEGMENT_ARRAY
+        return-object v0
+    .end method
+
+    # The consumption flags of [video], created empty on first use and shared by every
+    # build for that video identity.
+    .method private static usesFor(Lcom/vk/dto/common/VideoFile;)[Z
+        .registers 8
+        .param p0, "video"
+
+        if-eqz p0, :fresh
+        invoke-static {p0}, $SKIP_ENGINE_CLASS;->vidKey(Lcom/vk/dto/common/VideoFile;)J
+        move-result-wide v0
+        new-instance v2, Ljava/lang/Long;
+        invoke-direct {v2, v0, v1}, Ljava/lang/Long;-><init>(J)V
+        sget-object v3, $SKIP_ENGINE_CLASS->USED:Ljava/util/HashMap;
+        monitor-enter v3
+        invoke-virtual {v3, v2}, Ljava/util/HashMap;->get(Ljava/lang/Object;)Ljava/lang/Object;
+        move-result-object v4
+        check-cast v4, [Z
+        if-nez v4, :store
+        invoke-static {p0}, $SKIP_ENGINE_CLASS;->segmentsFor(Lcom/vk/dto/common/VideoFile;)$SEGMENT_ARRAY
+        move-result-object v5
+        array-length v5, v5
+        new-array v4, v5, [Z
+        invoke-virtual {v3, v2, v4}, Ljava/util/HashMap;->put(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+
+        :store
+        monitor-exit v3
+        return-object v4
+
+        :fresh
+        const/4 v0, 0x0
+        new-array v0, v0, [Z
+        return-object v0
+    .end method
+
+    # Live ownership: the state whose controller is the ACTIVE one renders. No stored
+    # owner, no claims — recomputed on every call.
+    .method public static current($SKIP_STATE_CLASS;)Z
+        .registers 4
+        .param p0, "state"
+
+        if-eqz p0, :no
+        sget-object v0, $SKIP_ENGINE_CLASS->ACTIVE:$SKIP_STATE_CLASS;
+        if-eqz v0, :no
+        iget-object v1, v0, $SKIP_STATE_CLASS->controller:Lp73/a;
+        iget-object v2, p0, $SKIP_STATE_CLASS->controller:Lp73/a;
+        if-ne v1, v2, :no
+        const/4 v0, 0x1
+        return v0
+
+        :no
+        const/4 v0, 0x0
         return v0
     .end method
 
@@ -1786,23 +1813,14 @@ private fun skipEngineSmali(): String = """
         return-void
     .end method
 
-    # Resolution order: the view named by the LAST attach event, the state's own
-    # remembered view, the controller's remembered attach view, then the global last
-    # view. A view that is no longer attached to a window never wins a live one: the
-    # player hands out a new view on every surface swap (mini fold, page switch), and
-    # a detached leftover keeps its stale measured size.
+    # Resolution order: the state's current view, the controller's remembered attach
+    # view, then the global last view. A view that is no longer attached to a window
+    # never wins a live one: the player hands out a new view on every surface swap
+    # (mini fold, page switch), and a detached leftover keeps its stale measured size.
     .method public static viewOf($SKIP_STATE_CLASS;)Landroid/view/View;
         .registers 5
 
         if-eqz p0, :null
-        iget-object v0, p0, $SKIP_STATE_CLASS->attachView:Landroid/view/View;
-        if-eqz v0, :own
-        invoke-virtual {v0}, Landroid/view/View;->isAttachedToWindow()Z
-        move-result v3
-        if-eqz v3, :own
-        return-object v0
-
-        :own
         iget-object v0, p0, $SKIP_STATE_CLASS->view:Landroid/view/View;
         if-eqz v0, :map
         invoke-virtual {v0}, Landroid/view/View;->isAttachedToWindow()Z
@@ -1887,68 +1905,6 @@ private fun skipEngineSmali(): String = """
         return-void
     .end method
 
-    .method private static reload($SKIP_STATE_CLASS;)V
-        .registers 20
-        .param p0, "state"
-
-        move-object/from16 v14, p0
-        if-eqz v14, :return
-        iget-object v0, v14, $SKIP_STATE_CLASS->video:Lcom/vk/dto/common/VideoFile;
-        if-eqz v0, :return
-        invoke-interface {v0}, Lcom/vk/dto/common/VideoFile;->getDuration()I
-        move-result v2
-        int-to-long v2, v2
-        const-wide/16 v4, 0x3e8
-        mul-long/2addr v2, v4
-        invoke-static {v0, v2, v3}, $EPISODES_CLASS;->read(Lcom/vk/dto/common/VideoFile;J)$SEGMENT_ARRAY
-        move-result-object v1
-        array-length v2, v1
-        if-eqz v2, :return
-        invoke-interface {v0}, Lcom/vk/dto/common/VideoFile;->P0()Lcom/vk/dto/common/id/UserId;
-        move-result-object v3
-        if-eqz v3, :return
-        invoke-virtual {v3}, Lcom/vk/dto/common/id/UserId;->c()J
-        move-result-wide v4
-        const/4 v12, 0x0
-        const/4 v3, 0x0
-
-        :loop
-        if-ge v12, v2, :done
-        aget-object v13, v1, v12
-        iget-object v6, v13, $SEGMENT_CLASS->name:Ljava/lang/String;
-        move v7, v12
-        iget-wide v8, v13, $SEGMENT_CLASS->startMs:J
-        iget-wide v10, v13, $SEGMENT_CLASS->endMs:J
-        invoke-static/range {v4 .. v11}, $RULES_CLASS;->classify(JLjava/lang/String;IJJ)I
-        move-result v15
-        if-ltz v15, :next
-        iput v15, v13, $SEGMENT_CLASS->category:I
-        add-int/lit8 v3, v3, 0x1
-
-        :next
-        add-int/lit8 v12, v12, 0x1
-        goto :loop
-
-        :done
-        if-eqz v3, :return
-        iput-object v1, v14, $SKIP_STATE_CLASS->segments:$SEGMENT_ARRAY
-        new-array v1, v2, [Z
-        iput-object v1, v14, $SKIP_STATE_CLASS->consumed:[Z
-        invoke-static {}, Landroid/os/SystemClock;->elapsedRealtime()J
-        move-result-wide v4
-        iput-wide v4, v14, $SKIP_STATE_CLASS->lastChangeMs:J
-        const/4 v4, 0x0
-        iput v4, v14, $SKIP_STATE_CLASS->stallTicks:I
-        iput-boolean v4, v14, $SKIP_STATE_CLASS->frozen:Z
-        const-wide/16 v4, 0x0
-        iput-wide v4, v14, $SKIP_STATE_CLASS->emptyUntil:J
-        const-string v4, "reloaded"
-        invoke-static {v4}, $SKIP_ENGINE_CLASS;->log(Ljava/lang/String;)V
-
-        :return
-        return-void
-    .end method
-
     # The controller's player surface. 2.0 keeps the surface in J and the RecyclerView
     # holder in K (1.x kept the surface itself in K, so an unguarded K read now throws
     # `il0.b cannot be cast to View`, issue #116). Accept a View from either field, or
@@ -2002,32 +1958,46 @@ private fun skipEngineSmali(): String = """
         instance-of v1, v0, Lcom/vk/libvideo/autoplay/VideoAutoPlay;
         if-eqz v1, :return
         check-cast v0, Lcom/vk/libvideo/autoplay/VideoAutoPlay;
-        # One state belongs to one video identity. When the controller has moved on
-        # (channel switch, preload hand-off, a fresh VideoFile instance for the same
-        # video), this state's segments can be a lie: rebuild from the controller's
-        # own field instead of rendering them (#103). The rebuild's put() hides and
-        # stops this state.
-        invoke-static {v14, v0}, $SKIP_ENGINE_CLASS;->videoAlive($SKIP_STATE_CLASS;Lp73/a;)Z
+        # Live ownership, recomputed every tick: only the state whose controller is
+        # the ACTIVE one renders. Any other state was superseded by a hand-off — its
+        # controller keeps its own old video forever, so nothing but this compare can
+        # retire it. Hide once and die; a fresh video builds a fresh state.
+        invoke-static {v14}, $SKIP_ENGINE_CLASS;->current($SKIP_STATE_CLASS;)Z
         move-result v2
-        if-nez v2, :same_video
-        invoke-static {v0}, $SKIP_ENGINE_CLASS;->videoOf(Lp73/a;)Lcom/vk/dto/common/VideoFile;
-        move-result-object v2
-        invoke-static {v0, v2}, $SKIP_ENGINE_CLASS;->onVideoChanged(Lp73/a;Lcom/vk/dto/common/VideoFile;)V
+        if-nez v2, :owned
+        invoke-static {v14}, $SKIP_BUTTON_CLASS;->hide($SKIP_STATE_CLASS;)V
+        invoke-static {v14}, $SKIP_ENGINE_CLASS;->stop($SKIP_STATE_CLASS;)V
         return-void
 
-        :same_video
+        :owned
         invoke-static {}, Landroid/os/SystemClock;->elapsedRealtime()J
         move-result-wide v8
 
-        # The video's episodes can arrive after the hook; retry while the list is empty.
-        iget-object v1, v14, $SKIP_STATE_CLASS->segments:$SEGMENT_ARRAY
-        if-eqz v1, :no_reload
-        array-length v2, v1
-        if-nez v2, :no_reload
+        # Segments follow the controller's live video id. The read retries until the
+        # episodes arrive, or until the hand-off's grace deadline passes.
+        invoke-static {v0}, $SKIP_ENGINE_CLASS;->videoOf(Lp73/a;)Lcom/vk/dto/common/VideoFile;
+        move-result-object v1
+        if-eqz v1, :no_video
+        iput-object v1, v14, $SKIP_STATE_CLASS->video:Lcom/vk/dto/common/VideoFile;
+        iget-object v2, v14, $SKIP_STATE_CLASS->segments:$SEGMENT_ARRAY
+        if-eqz v2, :loaded
+        array-length v2, v2
+        if-nez v2, :loaded
         iget-wide v2, v14, $SKIP_STATE_CLASS->emptyUntil:J
         cmp-long v4, v8, v2
-        if-gtz v4, :no_reload
-        invoke-static {v14}, $SKIP_ENGINE_CLASS;->reload($SKIP_STATE_CLASS;)V
+        if-ltz v4, :loaded
+        invoke-static {v1}, $SKIP_ENGINE_CLASS;->segmentsFor(Lcom/vk/dto/common/VideoFile;)$SEGMENT_ARRAY
+        move-result-object v2
+        iput-object v2, v14, $SKIP_STATE_CLASS->segments:$SEGMENT_ARRAY
+
+        :loaded
+        invoke-static {v1}, $SKIP_ENGINE_CLASS;->usesFor(Lcom/vk/dto/common/VideoFile;)[Z
+        move-result-object v2
+        iput-object v2, v14, $SKIP_STATE_CLASS->consumed:[Z
+        goto :no_reload
+
+        :no_video
+        invoke-static {v14}, $SKIP_BUTTON_CLASS;->hide($SKIP_STATE_CLASS;)V
 
         # Alive probe: the player's surface, then the remembered surface, then the
         # button itself (a handoff detaches the surface while the button survives).
@@ -2281,18 +2251,7 @@ private fun skipEngineSmali(): String = """
         move-result v2
         const-string v6, "page"
         invoke-static {v6, v2}, $SKIP_ENGINE_CLASS;->logInt(Ljava/lang/String;I)V
-        # Exactly one state renders a surface: the one the surface was actually attached
-        # to. A hook burst (rotation, lock/unlock rebuild, preload hand-off) leaves
-        # several state builds pointing at the same attached view through the global
-        # LAST_VIEW fallback; without this gate each draws its own chip from its own
-        # frozen controller, and the stale one's text wins the z-order (#99). claimFor()
-        # also lets the newest claim take the surface back from an older state that
-        # re-attached the recycled view after the hand-off (#124).
-        invoke-static {v14}, $SKIP_ENGINE_CLASS;->claimFor($SKIP_STATE_CLASS;)Z
-        move-result v2
-        # if-eqz is "zero", i.e. a NON-owner: it hides. `if-nez` sent the owner itself to
-        # the hide and let the stale states through (#124).
-        if-eqz v2, :hide
+        # Ownership was already resolved at the tick head; this state renders.
         invoke-static {}, $BEHAVIOR_STORE_CLASS;->isEnabled()Z
         move-result v2
         if-eqz v2, :hide
@@ -2627,47 +2586,6 @@ private fun skipEngineSmali(): String = """
         return-object v1
     .end method
 
-    # Tick-side claim: the state the tick resolved may take the surface back when the
-    # published owner is no newer than it is. A recycled view re-binds a NEW controller
-    # while the old one still holds its old video, and the old state's attach/redraw can
-    # publish itself as LAST_OWNER AFTER the hand-off — without this compare the incoming
-    # video's state stayed vetoed forever and armed no chip (2 of 3 re-opens, #124).
-    # Returns true when the state may render this surface.
-    .method private static claimFor($SKIP_STATE_CLASS;)Z
-        .registers 8
-        .param p0, "state"
-
-        if-eqz p0, :deny
-        iget-object v0, p0, $SKIP_STATE_CLASS->view:Landroid/view/View;
-        if-eqz v0, :deny
-        invoke-virtual {v0}, Landroid/view/View;->isAttachedToWindow()Z
-        move-result v1
-        if-eqz v1, :deny
-        sget-object v1, $SKIP_ENGINE_CLASS->LAST_OWNER:$SKIP_STATE_CLASS;
-        if-eqz v1, :claim
-        if-eq v1, p0, :claim
-        iget-object v2, v1, $SKIP_STATE_CLASS->attachView:Landroid/view/View;
-        # Another surface: the two states own two surfaces, claiming here churns nothing.
-        if-ne v2, v0, :claim
-        # Same surface: only a strictly newer claim outranks this state.
-        iget-wide v4, v1, $SKIP_STATE_CLASS->claim:J
-        iget-wide v2, p0, $SKIP_STATE_CLASS->claim:J
-        cmp-long v5, v4, v2
-        if-lez v5, :claim
-        const/4 v0, 0x0
-        return v0
-
-        :claim
-        iput-object v0, p0, $SKIP_STATE_CLASS->attachView:Landroid/view/View;
-        sput-object p0, $SKIP_ENGINE_CLASS->LAST_OWNER:$SKIP_STATE_CLASS;
-        const/4 v0, 0x1
-        return v0
-
-        :deny
-        const/4 v0, 0x0
-        return v0
-    .end method
-
     .method private static put(Lp73/a;$SKIP_STATE_CLASS;)V
         .registers 5
 
@@ -2692,22 +2610,11 @@ private fun skipEngineSmali(): String = """
         invoke-virtual {v0, p0, p1}, Ljava/util/WeakHashMap;->put(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
         monitor-exit v0
         sput-object p1, $SKIP_ENGINE_CLASS->ACTIVE:$SKIP_STATE_CLASS;
+        # Seed the resolved surface so the first draw has one; ticks re-resolve it.
         invoke-static {p1}, $SKIP_ENGINE_CLASS;->viewOf($SKIP_STATE_CLASS;)Landroid/view/View;
         move-result-object v0
         if-eqz v0, :return
         iput-object v0, p1, $SKIP_STATE_CLASS->view:Landroid/view/View;
-        # A new build OWNS the surface its controller already carries (#123). After a player
-        # view recycle the previous video's state still resolves that very view through its
-        # own attachView, so without the hand-over owns() keeps letting it render and its
-        # stale chip comes back on the new, chapter-less video. attachView is only claimed
-        # on an attached view: owns() rejects a loose one, so a detached leftover must not
-        # take the surface. onViewAttached performs the same hand-over for the attach event;
-        # this is the video-change side of it.
-        invoke-virtual {v0}, Landroid/view/View;->isAttachedToWindow()Z
-        move-result v1
-        if-eqz v1, :return
-        iput-object v0, p1, $SKIP_STATE_CLASS->attachView:Landroid/view/View;
-        sput-object p1, $SKIP_ENGINE_CLASS->LAST_OWNER:$SKIP_STATE_CLASS;
 
         :return
         return-void
@@ -2765,14 +2672,6 @@ private fun skipEngineSmali(): String = """
         iput-object v0, p0, $SKIP_STATE_CLASS->listenerView:Landroid/view/View;
         iput-object v0, p0, $SKIP_STATE_CLASS->buttonView:Landroid/view/View;
         iput-object v0, p0, $SKIP_STATE_CLASS->listenerContainer:Landroid/view/View;
-        iput-object v0, p0, $SKIP_STATE_CLASS->attachView:Landroid/view/View;
-        # A dead owner must not veto: it holds no attach view any more, so drop it from
-        # the ownership slot as well (#124).
-        sget-object v1, $SKIP_ENGINE_CLASS->LAST_OWNER:$SKIP_STATE_CLASS;
-        if-ne v1, p0, :keep_owner
-        sput-object v0, $SKIP_ENGINE_CLASS->LAST_OWNER:$SKIP_STATE_CLASS;
-
-        :keep_owner
         iget-object v5, p0, $SKIP_STATE_CLASS->button:Landroid/widget/TextView;
         if-eqz v5, :overlay
         # The ticker dies below, so this state can no longer hide itself later: hide now.
@@ -2808,11 +2707,6 @@ private fun playedSectionsSmali(): String = """
     .field private final round:Z
     .field private segments:$SEGMENT_ARRAY
     .field private duration:J
-    # Identity of the video the cached [segments] belong to (#123): a bar survives a player
-    # view recycle, so the bands must be dropped when the engine's live state names another
-    # video instead of repainting the previous one's intervals over the new timeline.
-    # Public: SeekbarSections.attach reads and writes it across classes.
-    .field public stamp:Ljava/lang/Object;
     .field private target:Landroid/graphics/Canvas;
     .field private intervals:Ljava/util/List;
     .field private width:I
@@ -3168,13 +3062,6 @@ private fun playedSectionsSmali(): String = """
         iput-wide v10, p0, $PLAYED_SECTIONS_CLASS;->duration:J
 
         :cached
-        # Stamp what the cache now belongs to: the live state's video, or nothing when there
-        # is no state (STOP recovery, the cache is kept deliberately) (#123).
-        if-eqz v2, :cached_book
-        iget-object v11, v2, $SKIP_STATE_CLASS->video:Lcom/vk/dto/common/VideoFile;
-        iput-object v11, p0, $PLAYED_SECTIONS_CLASS->stamp:Ljava/lang/Object;
-
-        :cached_book
         # A flat source has no interval fields to reflect: drawFlat reads the segments
         # directly (the engine state was just refreshed above).
         iget-boolean v0, p0, $PLAYED_SECTIONS_CLASS;->flat:Z
@@ -4195,25 +4082,8 @@ private fun seekbarSectionsSmali(): String = """
         check-cast v2, $PLAYED_SECTIONS_CLASS;
         monitor-exit v1
         if-eqz v2, :fresh
-        # A recycled bar can still hold the previous video's bands (#123). The engine's live
-        # state names the video this bar is about to draw for; a different identity drops the
-        # cache before the wrapper is reused. A null state is the STOP recovery path and keeps
-        # it on purpose (#89): there is nothing newer to compare against.
-        invoke-static {}, $SKIP_ENGINE_CLASS;->active()$SKIP_STATE_CLASS;
-        move-result-object v3
-        # No live state: leave the stamp alone, nothing newer to compare against.
-        if-eqz v3, :stamp_unchanged
-        iget-object v3, v3, $SKIP_STATE_CLASS;->video:Lcom/vk/dto/common/VideoFile;
-        iget-object v0, v2, $PLAYED_SECTIONS_CLASS;->stamp:Ljava/lang/Object;
-        # if-eq is "equal": the same video keeps the bands, a different one falls through
-        # into the drop.
-        if-eq v3, v0, :stamp_keep
-        invoke-virtual {v2}, $PLAYED_SECTIONS_CLASS;->clearCache()V
-
-        :stamp_keep
-        iput-object v3, v2, $PLAYED_SECTIONS_CLASS;->stamp:Ljava/lang/Object;
-
-        :stamp_unchanged
+        # A recycled bar keeps its wrapper; draw() re-reads the live state's segments on
+        # every paint, so the wrapper cannot pin the previous video's bands.
         invoke-virtual {v2, p1}, $PLAYED_SECTIONS_CLASS;->setSource(Landroid/graphics/drawable/Drawable;)V
         invoke-static {v2, p0, p0}, $PLAYED_SECTIONS_CLASS;->geometry(Landroid/graphics/drawable/Drawable;Landroid/view/View;Landroid/view/View;)V
         invoke-virtual {p0, v2}, Landroid/widget/ProgressBar;->setProgressDrawable(Landroid/graphics/drawable/Drawable;)V
@@ -5579,49 +5449,22 @@ private fun skipButtonSmali(): String = """
         return-void
     .end method
 
-    # The state the current surface (state.view) was attached to is the only one allowed
-    # to render it (#99). Every state reaches a surface through viewOf(), whose last
-    # resort is the global LAST_VIEW, so attachment alone is not ownership: the state's
-    # OWN attachView must be the very view the tick resolved.
+    # Only the current state (its controller is the ACTIVE one) may render, and only
+    # through a live attached surface. Recomputed from ACTIVE and the view, so no
+    # stored owner and no claim can go stale.
     .method public static owns($SKIP_STATE_CLASS;)Z
-        .registers 7
+        .registers 4
         .param p0, "state"
 
         if-eqz p0, :deny
-        iget-object v0, p0, $SKIP_STATE_CLASS->attachView:Landroid/view/View;
+        invoke-static {p0}, $SKIP_ENGINE_CLASS;->current($SKIP_STATE_CLASS;)Z
+        move-result v0
+        if-eqz v0, :deny
+        iget-object v0, p0, $SKIP_STATE_CLASS->view:Landroid/view/View;
         if-eqz v0, :deny
         invoke-virtual {v0}, Landroid/view/View;->isAttachedToWindow()Z
         move-result v1
         if-eqz v1, :deny
-        iget-object v1, p0, $SKIP_STATE_CLASS->view:Landroid/view/View;
-        # The tick probe may have resolved another surface for this state; only the view it
-        # was attached to belongs to it.
-        if-ne v0, v1, :deny
-        # A newer state attached to this very view wins: a hook burst on another controller,
-        # or the next video on a recycled view, must hand the chip over (#99, #124). Without
-        # this veto the old state kept its attachView across the recycle and rendered on.
-        sget-object v1, $SKIP_ENGINE_CLASS->LAST_OWNER:$SKIP_STATE_CLASS;
-        # No owner at all cannot veto. This state being the owner is the allow. Any OTHER
-        # owner must fall through to the view comparison: it only vetoes when it holds the
-        # very same view, otherwise the two states own two different surfaces (#124).
-        if-eqz v1, :allow
-        if-eq v1, p0, :allow
-        iget-object v1, v1, $SKIP_STATE_CLASS->attachView:Landroid/view/View;
-        if-ne v1, v0, :allow
-        # Same view: the owner only vetoes while its claim is newer. An older claim that
-        # re-attached the recycled view after the hand-off must not keep the surface
-        # (2 of 3 legit re-opens armed no chip, #124).
-        sget-object v1, $SKIP_ENGINE_CLASS->LAST_OWNER:$SKIP_STATE_CLASS;
-        iget-wide v4, v1, $SKIP_STATE_CLASS->claim:J
-        iget-wide v2, p0, $SKIP_STATE_CLASS->claim:J
-        cmp-long v5, v4, v2
-        # if-lez is "not newer" (owner older or equal): the state renders. A newer
-        # owner falls through into the deny.
-        if-lez v5, :allow
-        const/4 v0, 0x0
-        return v0
-
-        :allow
         const/4 v0, 0x1
         return v0
 
