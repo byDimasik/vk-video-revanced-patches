@@ -882,4 +882,29 @@ class E2eStructuralInvariantsTest {
         val stamp = draw.indexOf(smali("$PLAYED_SECTIONS_CLASS;->stamp:Ljava/lang/Object;"))
         assertTrue(adopt > 0 && stamp > adopt, "draw fills the cache without stamping its video")
     }
+
+    @Test
+    fun `tick hides the non-owner, not the owner`() {
+        val tick = method(SKIP_ENGINE_CLASS, ".method public static tick", "tick()")
+        val own = tick.indexOf("->owns(")
+        val reg = Regex("""move-result (v\d+)""").find(tick.substring(own))!!.groupValues[1]
+        val branch = Regex("""if-\w+ $reg, :\w+""").find(tick.substring(own))!!
+        // if-eqz = "zero" = the non-owner; a nonzero (the owner) must fall through to evaluate.
+        assertTrue(branch.value.startsWith("if-eqz $reg,"), "the ownership gate is inverted")
+        assertTrue(tick.substring(own).contains("->evaluate("), "the owner path no longer reaches evaluate")
+    }
+
+    @Test
+    fun `owns vetoes a newer owner of the same attached view`() {
+        val owns = method(SKIP_BUTTON_CLASS, ".method public static owns", "owns()")
+        val view = owns.indexOf(smali("$SKIP_STATE_CLASS;->view:Landroid/view/View;"))
+        assertTrue(view > 0, "owns no longer reads the resolved view")
+        // A view that is not the attach view is denied outright.
+        val mismatch = Regex("""if-ne v\d+, v\d+, :deny""").find(owns, view)
+        assertTrue(mismatch != null, "owns admits a state that resolved another surface")
+        val owner = owns.indexOf(smali("$SKIP_ENGINE_CLASS;->LAST_OWNER:$SKIP_STATE_CLASS"))
+        assertTrue(owner > mismatch!!.range.last, "owns allows the attach view without consulting the owner")
+        val veto = Regex("""if-ne v\d+, v\d+, :deny""").find(owns, owner)
+        assertTrue(veto != null, "a newer owner of the same view does not win")
+    }
 }

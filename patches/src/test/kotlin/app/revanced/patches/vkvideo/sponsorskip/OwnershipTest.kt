@@ -109,7 +109,7 @@ class OwnershipTest {
         assertTrue(tick.contains("->owns("), "tick does not consult ownership")
         val gate = tick.indexOf("->owns(")
         val after = tick.substring(gate)
-        assertTrue(Regex("""if-nez v\d+, :\w+""").containsMatchIn(after), "a non-owner does not branch away")
+        assertTrue(Regex("""if-eqz v\d+, :\w+""").containsMatchIn(after), "a non-owner does not branch away")
         assertTrue(tick.indexOf("->evaluate(") > gate, "evaluate runs before the ownership gate")
     }
 

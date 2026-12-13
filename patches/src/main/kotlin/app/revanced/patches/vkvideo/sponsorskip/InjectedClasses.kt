@@ -2240,7 +2240,9 @@ private fun skipEngineSmali(): String = """
         # frozen controller, and the stale one's text wins the z-order (#99).
         invoke-static {v14}, $SKIP_BUTTON_CLASS;->owns($SKIP_STATE_CLASS;)Z
         move-result v2
-        if-nez v2, :hide
+        # if-eqz is "zero", i.e. a NON-owner: it hides. `if-nez` sent the owner itself to
+        # the hide and let the stale states through (#124).
+        if-eqz v2, :hide
         invoke-static {}, $BEHAVIOR_STORE_CLASS;->isEnabled()Z
         move-result v2
         if-eqz v2, :hide
@@ -5491,12 +5493,12 @@ private fun skipButtonSmali(): String = """
         move-result v1
         if-eqz v1, :deny
         iget-object v1, p0, $SKIP_STATE_CLASS->view:Landroid/view/View;
-        if-ne v0, v1, :yield
-        goto :allow
-
-        # A newer state attached to this very view wins: a hook burst on another controller
-        # must hand the chip over instead of stacking a second one (#99).
-        :yield
+        # The tick probe may have resolved another surface for this state; only the view it
+        # was attached to belongs to it.
+        if-ne v0, v1, :deny
+        # A newer state attached to this very view wins: a hook burst on another controller,
+        # or the next video on a recycled view, must hand the chip over (#99, #124). Without
+        # this veto the old state kept its attachView across the recycle and rendered on.
         sget-object v1, $SKIP_ENGINE_CLASS->LAST_OWNER:$SKIP_STATE_CLASS;
         if-eqz v1, :allow
         if-ne v1, p0, :allow
