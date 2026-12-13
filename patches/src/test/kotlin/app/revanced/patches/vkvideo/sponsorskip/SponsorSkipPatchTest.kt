@@ -950,8 +950,10 @@ class SponsorSkipPatchTest {
         assertTrue(attached >= 0, "tick does not probe the attachment")
         assertEquals(Opcode.MOVE_RESULT, tick[attached + 1].opcode, "the attachment result is not kept")
 
-        val position = tick.indexOfFirst {
-            it.opcode == Opcode.INVOKE_INTERFACE &&
+        // The first getPosition() can be the load-path rearm; the render flow reads the
+        // position after the attachment probe.
+        val position = tick.withIndex().indexOfFirst { (index, it) ->
+            index > attached && it.opcode == Opcode.INVOKE_INTERFACE &&
                 (it as ReferenceInstruction).reference.toString().endsWith(";->getPosition()J")
         }
         assertTrue(position > attached, "the position is read before the attachment probe")
@@ -1034,10 +1036,12 @@ class SponsorSkipPatchTest {
                 tick[tick.indexOf(it) + 1].opcode == Opcode.CMP_LONG
         }
         assertTrue(lastPos >= 0, "tick does not compare the position with lastPosMs")
-        val positionRead = tick.indexOfFirst {
-            it.opcode == Opcode.INVOKE_INTERFACE &&
+        // The render flow's own read is the LAST one before the compare; the first may
+        // belong to the load-path rearm.
+        val positionRead = tick.withIndex().last { (index, it) ->
+            index < lastPos && it.opcode == Opcode.INVOKE_INTERFACE &&
                 (it as ReferenceInstruction).reference.toString().endsWith(";->getPosition()J")
-        }
+        }.index
         val positionRegister = (tick[positionRead + 1] as OneRegisterInstruction).registerA
         assertEquals(positionRegister, (tick[lastPos + 1] as ThreeRegisterInstruction).registerB, "the compare does not read the position")
         assertEquals(Opcode.IF_EQZ, tick[lastPos + 2].opcode, "the compare is not a changed/unchanged split")

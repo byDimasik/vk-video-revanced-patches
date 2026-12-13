@@ -62,7 +62,7 @@ Lapp/revanced/extension/sponsorskip/SkipEngine;#skip(Lapp/revanced/extension/spo
 Lapp/revanced/extension/sponsorskip/SkipEngine;#stale(Lapp/revanced/extension/sponsorskip/SkipEngine$State;Lp73/a;)V	if-eqz,if-ne,if-ne
 Lapp/revanced/extension/sponsorskip/SkipEngine;#stop(Lapp/revanced/extension/sponsorskip/SkipEngine$State;)V	if-eqz,if-eqz,if-eqz,if-eqz,if-eqz,if-eqz,if-eqz
 Lapp/revanced/extension/sponsorskip/SkipEngine;#surfaceOf(Lp73/a;)Landroid/view/View;	if-eqz,if-eqz,if-eqz,if-eqz,if-eqz,if-eqz,if-eqz
-Lapp/revanced/extension/sponsorskip/SkipEngine;#tick(Lapp/revanced/extension/sponsorskip/SkipEngine$State;)V	if-eqz,if-eqz,if-eqz,if-nez,if-eqz,if-eqz,if-nez,if-ltz,if-eqz,if-eqz,if-eqz,if-eqz,if-nez,if-eqz,if-nez,if-eqz,if-eqz,if-lez,if-nez,if-nez,if-eqz,if-eqz,if-nez,if-eqz,if-eqz,if-lez,if-eqz,if-lez,if-eqz,if-eqz,if-gez,if-gtz,if-nez,if-lt,if-nez,if-eqz,if-ltz,if-eqz,if-eqz
+Lapp/revanced/extension/sponsorskip/SkipEngine;#tick(Lapp/revanced/extension/sponsorskip/SkipEngine$State;)V	if-eqz,if-eqz,if-eqz,if-nez,if-eqz,if-eqz,if-nez,if-lez,if-nez,if-eqz,if-eqz,if-eqz,if-eqz,if-nez,if-eqz,if-nez,if-eqz,if-eqz,if-lez,if-nez,if-nez,if-eqz,if-eqz,if-nez,if-eqz,if-eqz,if-lez,if-eqz,if-lez,if-eqz,if-eqz,if-gez,if-gtz,if-nez,if-lt,if-nez,if-eqz,if-ltz,if-eqz,if-eqz
 Lapp/revanced/extension/sponsorskip/SkipEngine;#trace(Ljava/lang/String;Landroid/view/View;)V	if-eqz,if-eqz,if-eqz
 Lapp/revanced/extension/sponsorskip/SkipEngine;#track(Landroid/widget/ProgressBar;)Landroid/graphics/drawable/Drawable;	if-nez,if-eqz,if-eqz,if-ge,if-eqz,if-ne,if-eqz,if-nez
 Lapp/revanced/extension/sponsorskip/SkipEngine;#truthVideo(Lp73/a;Lcom/vk/dto/common/VideoFile;)Lcom/vk/dto/common/VideoFile;	if-nez

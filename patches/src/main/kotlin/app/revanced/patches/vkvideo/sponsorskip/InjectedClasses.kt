@@ -1677,8 +1677,8 @@ private fun skipEngineSmali(): String = """
         new-array v4, v6, [Z
         sget-object v2, $SKIP_ENGINE_CLASS->SEGS:Ljava/util/HashMap;
         monitor-enter v2
-        invoke-static {p0}, $SKIP_ENGINE_CLASS;->vidKey(Lcom/vk/dto/common/VideoFile;)J
-        move-result-wide v0
+        # v0:v1 still holds the key from the top: p0 (v15) is the high half of the
+        # classification's endMs long by now and cannot be passed as the video reference.
         new-instance v3, Ljava/lang/Long;
         invoke-direct {v3, v0, v1}, Ljava/lang/Long;-><init>(J)V
         invoke-virtual {v2, v3, v5}, Ljava/util/HashMap;->put(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
@@ -1982,20 +1982,39 @@ private fun skipEngineSmali(): String = """
         if-eqz v1, :no_video
         iput-object v1, v14, $SKIP_STATE_CLASS->video:Lcom/vk/dto/common/VideoFile;
         iget-object v2, v14, $SKIP_STATE_CLASS->segments:$SEGMENT_ARRAY
-        if-eqz v2, :loaded
+        # A missing list loads right away; the deadline is a retry bound, not a delay.
+        if-eqz v2, :load
         array-length v2, v2
         if-nez v2, :loaded
         iget-wide v2, v14, $SKIP_STATE_CLASS->emptyUntil:J
         cmp-long v4, v8, v2
-        if-ltz v4, :loaded
-        invoke-static {v1}, $SKIP_ENGINE_CLASS;->segmentsFor(Lcom/vk/dto/common/VideoFile;)$SEGMENT_ARRAY
-        move-result-object v2
-        iput-object v2, v14, $SKIP_STATE_CLASS->segments:$SEGMENT_ARRAY
+        # Within the retry window keep retrying; past it, settle for what arrived.
+        if-lez v4, :load
 
         :loaded
         invoke-static {v1}, $SKIP_ENGINE_CLASS;->usesFor(Lcom/vk/dto/common/VideoFile;)[Z
         move-result-object v2
         iput-object v2, v14, $SKIP_STATE_CLASS->consumed:[Z
+        goto :no_reload
+
+        :load
+        invoke-static {v1}, $SKIP_ENGINE_CLASS;->segmentsFor(Lcom/vk/dto/common/VideoFile;)$SEGMENT_ARRAY
+        move-result-object v2
+        iput-object v2, v14, $SKIP_STATE_CLASS->segments:$SEGMENT_ARRAY
+        invoke-static {v1}, $SKIP_ENGINE_CLASS;->usesFor(Lcom/vk/dto/common/VideoFile;)[Z
+        move-result-object v2
+        iput-object v2, v14, $SKIP_STATE_CLASS->consumed:[Z
+        # A seek landing before this first load must not be lost to the restored flags:
+        # re-arm against the live position (the remembered one while it is unavailable).
+        invoke-interface {v0}, Lp73/a;->getPosition()J
+        move-result-wide v2
+        const-wide/16 v4, -0x1
+        cmp-long v6, v2, v4
+        if-nez v6, :rearm_ok
+        iget-wide v2, v14, $SKIP_STATE_CLASS->lastPosMs:J
+
+        :rearm_ok
+        invoke-static {v14, v2, v3}, $SKIP_ENGINE_CLASS;->rearm($SKIP_STATE_CLASS;J)V
         goto :no_reload
 
         :no_video

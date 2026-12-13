@@ -894,8 +894,8 @@ class E2eStructuralInvariantsTest {
         val segs = tick.indexOf(smali("$SKIP_ENGINE_CLASS;->segmentsFor("))
         assertTrue(video > 0, "tick does not resolve the controller's live video")
         assertTrue(segs > video, "tick does not look the segments up for that video")
-        val used = tick.indexOf(smali("$SKIP_ENGINE_CLASS;->usesFor("))
-        assertTrue(used > segs, "tick does not bind the per-id consumption flags")
+        val used = tick.indexOf(smali("$SKIP_ENGINE_CLASS;->usesFor("), segs)
+        assertTrue(used > segs, "tick does not bind the per-id consumption flags on the load path")
         val declared = sponsorSkipSources()[SKIP_ENGINE_CLASS]!!
         assertTrue(declared.contains(".field private static final SEGS:Ljava/util/HashMap;"), "no id-keyed segment map")
         assertTrue(declared.contains(".field private static final USED:Ljava/util/HashMap;"), "no id-keyed consumption map")

@@ -175,6 +175,41 @@ class StaleSurfaceTest {
         assertEquals(10_000, world.chip(state, 12_000)?.startMs, "stepping back inside does not re-arm")
     }
 
+    private fun engineMethod(prefix: String): String =
+        sponsorSkipSources()[SKIP_ENGINE_CLASS]!!.substringAfter(prefix).substringBefore(".end method")
+
+    @Test
+    fun `segmentsFor reuses the key it already holds`() {
+        val seg = engineMethod(".method private static segmentsFor")
+        assertEquals(1, Regex("""->vidKey\(""").findAll(seg).count(),
+            "the classified block recomputes the key from p0, which the classification clobbered")
+        assertTrue(seg.indexOf("->vidKey(") < seg.indexOf(":classify"), "the key is computed after the loop")
+        assertTrue(seg.contains("invoke-direct {v3, v0, v1}"), "the cached key pair is not reused")
+    }
+
+    @Test
+    fun `a new state loads its segments immediately, not after the retry deadline`() {
+        val tick = engineMethod(".method public static tick")
+        val load = Regex("(?m)^\\s*:load\\s*$").find(tick)!!.range.first
+        val loaded = Regex("(?m)^\\s*:loaded\\s*$").find(tick)!!.range.first
+        assertTrue(load > loaded, "the :load block is not after :loaded")
+        // A null list loads at once; a non-empty one is already loaded.
+        assertTrue(tick.contains("if-eqz v2, :load"), "a null segment list waits for the deadline")
+        assertTrue(tick.contains("if-nez v2, :loaded"), "a non-empty list is reloaded")
+        // The deadline only bounds the retry of an empty list.
+        val deadline = tick.indexOf("emptyUntil:J")
+        assertTrue(deadline > 0 && tick.substring(deadline).contains("if-lez v4, :load"), "the deadline no longer retries")
+    }
+
+    @Test
+    fun `loading re-arms an early seek over the restored flags`() {
+        val tick = engineMethod(".method public static tick")
+        val load = tick.indexOf(":load")
+        val rearm = tick.indexOf("->rearm(", load)
+        assertTrue(rearm > load, "a seek landing before the first load is lost to the restored flags")
+        assertTrue(tick.substring(load, rearm).contains("->getPosition()J"), "the rearm does not use the live position")
+    }
+
     // ---- the band cache of a recycled bar ------------------------------------
 
     private class Wrapper {
