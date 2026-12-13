@@ -158,7 +158,7 @@ internal val requiredMethods = mapOf(
 internal val requiredFields = mapOf(
     SKIP_ENGINE_CLASS to listOf("MAIN", "VIDEOS", "BAR", "SEGS", "USED", "EMPTY"),
     SEEK_SECTIONS_CLASS to listOf("CACHE"),
-    SKIP_MAIN_CLASS to listOf("op", "state", "controller", "video", "target"),
+    SKIP_MAIN_CLASS to listOf("op", "state", "controller", "video", "target", "pos"),
     SKIP_STATE_CLASS to listOf(
         "view", "button", "listener", "listenerView", "buttonView", "listenerContainer",
         "anchor", "bar", "anchorX", "anchorY", "lastIndex",
@@ -836,6 +836,8 @@ private fun skipMainSmali(): String = """
     .field private final controller:Lp73/a;
     .field private final video:Lcom/vk/dto/common/VideoFile;
     .field private final target:Landroid/view/View;
+    # Seek target carried across the main-thread hop; 0 for every other op.
+    .field private pos:J
 
     .method public constructor <init>(I$SKIP_STATE_CLASS;Lp73/a;Lcom/vk/dto/common/VideoFile;Landroid/view/View;)V
         .registers 6
@@ -895,7 +897,7 @@ private fun skipMainSmali(): String = """
 
         :op2
         const/4 v1, 0x0
-        const-wide/16 v2, 0x0
+        iget-wide v2, p0, $SKIP_MAIN_CLASS->pos:J
         invoke-static {v1, v2, v3}, $SKIP_ENGINE_CLASS->onSeek(Ljava/lang/Object;J)V
         return-void
 
@@ -2484,6 +2486,9 @@ private fun skipEngineSmali(): String = """
         const/4 v4, 0x0
         const/4 v5, 0x0
         invoke-direct/range {v0 .. v5}, $SKIP_MAIN_CLASS;-><init>(I$SKIP_STATE_CLASS;Lp73/a;Lcom/vk/dto/common/VideoFile;Landroid/view/View;)V
+        # Carry the target across the hop: the main thread cannot recover it, and the
+        # position may still read -1 when the load needs it.
+        iput-wide p1, v0, $SKIP_MAIN_CLASS->pos:J
         invoke-static {v0}, $SKIP_ENGINE_CLASS;->postMain(Ljava/lang/Runnable;)V
         return-void
 

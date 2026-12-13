@@ -220,6 +220,17 @@ class StaleSurfaceTest {
     }
 
     @Test
+    fun `an off-main seek carries its target across the hop`() {
+        val seek = engineMethod(".method public static onSeek")
+        val main = sponsorSkipSources()[SKIP_MAIN_CLASS]!!
+        assertTrue(seek.contains("iput-wide p1, v0, $SKIP_MAIN_CLASS->pos:J"), "the target is dropped on the post")
+        val op2 = main.substringAfter(Regex("(?m)^\\s*:op2\\s*$").find(main)!!.value)
+            .substringBefore(Regex("(?m)^\\s*:op4\\s*$").find(main)!!.value)
+        assertTrue(op2.contains("iget-wide v2, p0, $SKIP_MAIN_CLASS->pos:J"), "the run does not forward the carried target")
+        assertFalse(op2.contains("const-wide/16 v2, 0x0"), "the run still forwards zero")
+    }
+
+    @Test
     fun `loading re-arms an early seek over the restored flags`() {
         val tick = engineMethod(".method public static tick")
         val load = tick.indexOf(":load")
