@@ -895,16 +895,26 @@ class E2eStructuralInvariantsTest {
     }
 
     @Test
-    fun `owns vetoes a newer owner of the same attached view`() {
+    fun `owns vetoes only a newer owner of the very same view`() {
         val owns = method(SKIP_BUTTON_CLASS, ".method public static owns", "owns()")
         val view = owns.indexOf(smali("$SKIP_STATE_CLASS;->view:Landroid/view/View;"))
         assertTrue(view > 0, "owns no longer reads the resolved view")
-        // A view that is not the attach view is denied outright.
-        val mismatch = Regex("""if-ne v\d+, v\d+, :deny""").find(owns, view)
+        // A resolved view that is not the attach view is denied outright.
+        val mismatch = Regex("""if-ne [vp]\d+, [vp]\d+, :deny""").find(owns, view)
         assertTrue(mismatch != null, "owns admits a state that resolved another surface")
-        val owner = owns.indexOf(smali("$SKIP_ENGINE_CLASS;->LAST_OWNER:$SKIP_STATE_CLASS"))
-        assertTrue(owner > mismatch!!.range.last, "owns allows the attach view without consulting the owner")
-        val veto = Regex("""if-ne v\d+, v\d+, :deny""").find(owns, owner)
-        assertTrue(veto != null, "a newer owner of the same view does not win")
+
+        // The owner hand-over: no owner and "this state is the owner" are the only allows
+        // taken before the comparison; a DIFFERENT owner must fall through to it.
+        val owner = owns.indexOf(smali("$SKIP_ENGINE_CLASS;->LAST_OWNER:$SKIP_STATE_CLASS"), view)
+        val noOwner = Regex("""if-eqz [vp]\d+, :allow""").find(owns, owner)
+        assertTrue(noOwner != null, "a missing owner does not allow")
+        val self = Regex("""if-eq [vp]\d+, [vp]\d+, :allow""").find(owns, noOwner!!.range.last)
+        assertTrue(self != null, "the state's own ownership does not allow (a different owner is allowed instead)")
+
+        // The veto itself: the owner's attach view EQUAL to this one denies, another allows.
+        val cmp = Regex("""iget-object v\d+, v\d+, \S*SkipEngine.+;->attachView:""").find(owns, self!!.range.last)
+        assertTrue(cmp != null, "the owner's view is not compared")
+        val deny = Regex("""if-eq [vp]\d+, [vp]\d+, :deny""").find(owns, cmp!!.range.last)
+        assertTrue(deny != null, "a different owner on the same view does not deny")
     }
 }

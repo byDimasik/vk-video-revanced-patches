@@ -5500,10 +5500,13 @@ private fun skipButtonSmali(): String = """
         # or the next video on a recycled view, must hand the chip over (#99, #124). Without
         # this veto the old state kept its attachView across the recycle and rendered on.
         sget-object v1, $SKIP_ENGINE_CLASS->LAST_OWNER:$SKIP_STATE_CLASS;
+        # No owner at all cannot veto. This state being the owner is the allow. Any OTHER
+        # owner must fall through to the view comparison: it only vetoes when it holds the
+        # very same view, otherwise the two states own two different surfaces (#124).
         if-eqz v1, :allow
-        if-ne v1, p0, :allow
+        if-eq v1, p0, :allow
         iget-object v1, v1, $SKIP_STATE_CLASS->attachView:Landroid/view/View;
-        if-ne v1, v0, :deny
+        if-eq v1, v0, :deny
 
         :allow
         const/4 v0, 0x1

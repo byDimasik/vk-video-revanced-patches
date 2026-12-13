@@ -91,6 +91,16 @@ class OwnershipTest {
     }
 
     @Test
+    fun `a newer owner on another view leaves the older owner alone`() {
+        val world = Ownership.World()
+        val page = Ownership.State(null, null)
+        val mini = Ownership.State(null, null)
+        world.attach(page, surface)
+        world.attach(mini, Ownership.View(attached = true, id = 2))
+        assertTrue(world.owns(page), "a different surface took the page's own view")
+    }
+
+    @Test
     fun `a stopped owner hands ownership back to the older state`() {
         val world = Ownership.World()
         val old = Ownership.State(null, null)

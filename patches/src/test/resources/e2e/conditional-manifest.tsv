@@ -33,7 +33,7 @@ Lapp/revanced/extension/sponsorskip/SkipButton;#hide(Lapp/revanced/extension/spo
 Lapp/revanced/extension/sponsorskip/SkipButton;#indexAt(Lapp/revanced/extension/sponsorskip/SkipEngine$State;)I	if-eqz,if-eqz,if-eqz,if-ltz,if-nez,if-eqz,if-ge,if-nez,if-ltz,if-lez
 Lapp/revanced/extension/sponsorskip/SkipButton;#minWidth(Landroid/content/Context;I)I	if-lt
 Lapp/revanced/extension/sponsorskip/SkipButton;#onPage(Lapp/revanced/extension/sponsorskip/SkipEngine$State;)Z	if-eqz,if-eqz,if-eqz,if-eqz,if-ne,if-ne,if-ne,if-eqz,if-nez,if-eqz,if-eqz,if-eqz
-Lapp/revanced/extension/sponsorskip/SkipButton;#owns(Lapp/revanced/extension/sponsorskip/SkipEngine$State;)Z	if-eqz,if-eqz,if-eqz,if-ne,if-eqz,if-ne,if-ne
+Lapp/revanced/extension/sponsorskip/SkipButton;#owns(Lapp/revanced/extension/sponsorskip/SkipEngine$State;)Z	if-eqz,if-eqz,if-eqz,if-ne,if-eqz,if-eq,if-eq
 Lapp/revanced/extension/sponsorskip/SkipButton;#place(Lapp/revanced/extension/sponsorskip/SkipEngine$State;)V	if-eqz,if-eqz,if-eqz,if-eqz,if-eqz,if-lt,if-eqz,if-eq,if-eqz,if-le,if-le,if-ltz,if-ltz,if-gt,if-gt,if-eqz,if-lez,if-eq,if-lez,if-eq,if-le,if-ge,if-eqz,if-lez,if-eqz,if-le,if-ge,if-eqz,if-eqz,if-eq,if-eqz,if-eqz,if-eq,if-eq,if-ne,if-eqz
 Lapp/revanced/extension/sponsorskip/SkipButton;#show(Lapp/revanced/extension/sponsorskip/SkipEngine$State;I)V	if-eqz,if-eqz,if-eqz,if-ge,if-ltz,if-eqz,if-nez,if-eqz,if-eqz,if-eq,if-nez,if-eqz,if-eqz,if-ge,if-ge,if-le,if-ge,if-eqz,if-eqz
 Lapp/revanced/extension/sponsorskip/SkipButton;#sized(Landroid/view/View;)Landroid/view/View;	if-eqz,if-lez,if-lez,if-eqz,if-eqz
