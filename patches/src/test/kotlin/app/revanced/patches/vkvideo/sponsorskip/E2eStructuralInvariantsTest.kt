@@ -886,7 +886,7 @@ class E2eStructuralInvariantsTest {
     @Test
     fun `tick hides the non-owner, not the owner`() {
         val tick = method(SKIP_ENGINE_CLASS, ".method public static tick", "tick()")
-        val own = tick.indexOf("->owns(")
+        val own = tick.indexOf("->claimFor(")
         val reg = Regex("""move-result (v\d+)""").find(tick.substring(own))!!.groupValues[1]
         val branch = Regex("""if-\w+ $reg, :\w+""").find(tick.substring(own))!!
         // if-eqz = "zero" = the non-owner; a nonzero (the owner) must fall through to evaluate.
@@ -914,7 +914,45 @@ class E2eStructuralInvariantsTest {
         // The veto itself: the owner's attach view EQUAL to this one denies, another allows.
         val cmp = Regex("""iget-object v\d+, v\d+, \S*SkipEngine.+;->attachView:""").find(owns, self!!.range.last)
         assertTrue(cmp != null, "the owner's view is not compared")
-        val deny = Regex("""if-eq [vp]\d+, [vp]\d+, :deny""").find(owns, cmp!!.range.last)
-        assertTrue(deny != null, "a different owner on the same view does not deny")
+        // Equal view falls through to the claim compare; a different view allows.
+        assertTrue(
+            Regex("""if-ne [vp]\d+, [vp]\d+, :allow""").containsMatchIn(owns.substring(cmp!!.range.last)),
+            "a different owner view does not allow",
+        )
+    }
+
+    @Test
+    fun `owns vetoes only by claim, an older owner yields`() {
+        val owns = method(SKIP_BUTTON_CLASS, ".method public static owns", "owns()")
+        val deny = owns.indexOf(":deny")
+        val ownerClaim = owns.indexOf(smali("LAST_OWNER:$SKIP_STATE_CLASS"))
+        val stateClaim = owns.indexOf(smali("$SKIP_STATE_CLASS->claim:J"), ownerClaim)
+        assertTrue(ownerClaim > 0 && stateClaim > ownerClaim, "the claim compare does not read owner then state")
+        // if-lez = the owner is not newer -> the state renders (allow, which precedes :deny).
+        val branch = Regex("""if-lez [vp]\d+, :(\w+)""").find(owns, stateClaim)
+        assertTrue(branch != null, "the claim compare does not branch")
+        assertTrue(!branch!!.groupValues[1].contains("deny"), "an older owner still denies")
+    }
+
+    @Test
+    fun `a hand-off stamps the new build before publishing it`() {
+        val change = method(SKIP_ENGINE_CLASS, ".method public static onVideoChanged", "onVideoChanged()")
+        val claim = change.indexOf(smali("$SKIP_STATE_CLASS->claim:J"))
+        val put = change.indexOf("->put(")
+        assertTrue(claim > 0, "the hand-off does not stamp a claim")
+        assertTrue(claim < put, "the claim is stamped after the surface is already published")
+    }
+
+    @Test
+    fun `an attach does not hand the surface back to an older claim`() {
+        val attach = method(SKIP_ENGINE_CLASS, ".method public static onViewAttached", "onViewAttached()")
+        val publish = attach.indexOf(smali("sput-object"))
+        assertTrue(publish > 0, "the attach no longer publishes an owner")
+        val compare = attach.indexOf(smali("$SKIP_STATE_CLASS->claim:J"))
+        assertTrue(compare in 0 until publish, "the attach publishes before comparing claims")
+        val keep = Regex("""if-lez \w+, (:\w+)""").find(attach, compare)
+        assertTrue(keep != null && keep.range.last < publish, "the newer-owner case does not branch past the publish")
+        val label = keep!!.groupValues[1]
+        assertTrue(attach.indexOf(label, publish) > 0, "the branch target does not skip the publish")
     }
 }

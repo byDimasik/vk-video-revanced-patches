@@ -14,14 +14,33 @@ import org.junit.jupiter.api.Test
 private object Ownership {
     data class View(val attached: Boolean, val id: Int)
 
-    data class State(var attachView: View?, var view: View?)
+    data class State(var attachView: View?, var view: View?, var claim: Long = 0)
 
     class World {
         var lastOwner: State? = null
+        private var seq = 0L
 
+        private fun nextClaim() = ++seq
+
+        /** onVideoChanged -> put(): a hand-off takes a fresh claim and claims an attached view. */
+        fun build(state: State, view: View) {
+            state.view = view
+            state.claim = nextClaim()
+            if (!view.attached) return
+            state.attachView = view
+            lastOwner = state
+        }
+
+        /** onViewAttached: carries the state's own claim; a newer owner keeps the surface. */
         fun attach(state: State, view: View) {
             state.attachView = view
             state.view = view
+            val owner = lastOwner
+            if (owner == null || owner === state) {
+                lastOwner = state
+                return
+            }
+            if (owner.attachView === view && owner.claim > state.claim) return
             lastOwner = state
         }
 
@@ -29,10 +48,23 @@ private object Ownership {
             val attach = state.attachView ?: return false
             if (!attach.attached) return false
             if (attach !== state.view) return false
-            // Same view, but a newer owner attached it first in time → yield.
+            // Same view, but a newer claim owns it → yield.
             val owner = lastOwner ?: return true
             if (owner === state) return true
-            if (owner.attachView === attach) return false
+            if (owner.attachView === attach && owner.claim > state.claim) return false
+            return true
+        }
+
+        /** tick() -> claimFor(): an older owner never keeps the surface from a newer claim. */
+        fun tickClaim(state: State): Boolean {
+            val view = state.view ?: return false
+            if (!view.attached) return false
+            val owner = lastOwner
+            if (owner != null && owner !== state && owner.attachView === view && owner.claim > state.claim) {
+                return false
+            }
+            state.attachView = view
+            lastOwner = state
             return true
         }
     }
@@ -83,8 +115,9 @@ class OwnershipTest {
         val world = Ownership.World()
         val old = Ownership.State(null, null)
         val fresh = Ownership.State(null, null)
-        world.attach(old, surface)
+        world.build(old, surface)
         assertTrue(world.owns(old))
+        world.build(fresh, surface)
         world.attach(fresh, surface)
         assertTrue(world.owns(fresh))
         assertFalse(world.owns(old), "the older state still claims the surface")
@@ -95,8 +128,8 @@ class OwnershipTest {
         val world = Ownership.World()
         val page = Ownership.State(null, null)
         val mini = Ownership.State(null, null)
-        world.attach(page, surface)
-        world.attach(mini, Ownership.View(attached = true, id = 2))
+        world.build(page, surface)
+        world.build(mini, Ownership.View(attached = true, id = 2))
         assertTrue(world.owns(page), "a different surface took the page's own view")
     }
 
@@ -105,7 +138,8 @@ class OwnershipTest {
         val world = Ownership.World()
         val old = Ownership.State(null, null)
         val fresh = Ownership.State(null, null)
-        world.attach(old, surface)
+        world.build(old, surface)
+        world.build(fresh, surface)
         world.attach(fresh, surface)
         // stop() nulls attachView; the older state (same attached view) may render again.
         fresh.attachView = null
@@ -113,11 +147,52 @@ class OwnershipTest {
     }
 
     @Test
-    fun `tick gates rendering on owns, before evaluate`() {
+    fun `a late attach of an older state does not steal the recycled surface back`() {
+        val world = Ownership.World()
+        val old = Ownership.State(null, null)
+        val fresh = Ownership.State(null, null)
+        world.build(old, surface)
+        // Next video on the recycled view: fresh build takes the surface.
+        world.build(fresh, surface)
+        // The old controller attaches the same recycled view AFTER the hand-off — the
+        // sequence that made 2 of 3 legit re-opens arm no chip (#124).
+        world.attach(old, surface)
+        assertTrue(world.owns(fresh), "the newer claim lost the surface to the older state")
+        assertFalse(world.owns(old))
+    }
+
+    @Test
+    fun `the tick reclaims the surface from an older owner`() {
+        val world = Ownership.World()
+        val old = Ownership.State(null, null)
+        val fresh = Ownership.State(null, null)
+        world.build(old, surface)
+        world.build(fresh, surface)
+        world.attach(old, surface)
+        // Even with the stale state wrongly published, the fresh tick takes it back.
+        assertTrue(world.tickClaim(fresh))
+        assertTrue(world.owns(fresh))
+    }
+
+    @Test
+    fun `a dead owner never blocks the tick claim`() {
+        val world = Ownership.World()
+        val dead = Ownership.State(null, null)
+        val fresh = Ownership.State(null, null)
+        world.build(dead, surface)
+        world.build(fresh, surface)
+        world.lastOwner = dead
+        dead.attachView = null // stop()
+        assertTrue(world.tickClaim(fresh))
+        assertTrue(world.owns(fresh))
+    }
+
+    @Test
+    fun `tick gates rendering on own claim, before evaluate`() {
         val engine = sponsorSkipSources()[SKIP_ENGINE_CLASS]!!
         val tick = engine.substringAfter(".method public static tick").substringBefore(".end method")
-        assertTrue(tick.contains("->owns("), "tick does not consult ownership")
-        val gate = tick.indexOf("->owns(")
+        assertTrue(tick.contains("->claimFor("), "tick does not claim the surface before rendering")
+        val gate = tick.indexOf("->claimFor(")
         val after = tick.substring(gate)
         assertTrue(Regex("""if-eqz v\d+, :\w+""").containsMatchIn(after), "a non-owner does not branch away")
         assertTrue(tick.indexOf("->evaluate(") > gate, "evaluate runs before the ownership gate")

@@ -25,14 +25,17 @@ private object StaleSurface {
     class State(val video: String, val segments: List<Segment>) {
         var attachView: View? = null
         var view: View? = null
+        var claim: Long = 0
         var consumed = BooleanArray(segments.size)
     }
 
     class World {
         var lastOwner: State? = null
+        private var seq = 0L
 
-        /** onVideoChanged -> put(): a new build claims the surface its controller carries. */
+        /** onVideoChanged -> put(): a new build takes a fresh claim and claims the surface. */
         fun build(state: State, surface: View?) {
+            state.claim = ++seq
             if (surface == null) return
             state.view = surface
             if (!surface.attached) return
@@ -40,8 +43,18 @@ private object StaleSurface {
             lastOwner = state
         }
 
-        /** onViewAttached: the attach event claims the same way. */
-        fun attach(state: State, surface: View) = build(state, surface)
+        /** onViewAttached: carries the state's own claim, a newer owner keeps the surface. */
+        fun attach(state: State, surface: View) {
+            state.view = surface
+            state.attachView = surface
+            val owner = lastOwner
+            if (owner == null || owner === state) {
+                lastOwner = state
+                return
+            }
+            if (owner.attachView === surface && owner.claim > state.claim) return
+            lastOwner = state
+        }
 
         fun owns(state: State): Boolean {
             val attach = state.attachView ?: return false
@@ -49,14 +62,25 @@ private object StaleSurface {
             if (attach !== state.view) return false
             val owner = lastOwner ?: return true
             if (owner === state) return true
-            // A newer owner of this very view wins.
-            if (owner.attachView === attach) return false
+            // A newer claim of this very view wins.
+            if (owner.attachView === attach && owner.claim > state.claim) return false
+            return true
+        }
+
+        /** tick() -> claimFor(): a claim happens before evaluating, newest claim wins. */
+        fun tickClaim(state: State): Boolean {
+            val view = state.view ?: return false
+            if (!view.attached) return false
+            val owner = lastOwner
+            if (owner != null && owner !== state && owner.attachView === view && owner.claim > state.claim) return false
+            state.attachView = view
+            lastOwner = state
             return true
         }
 
         /** evaluate(): a segment enclosing the position renders a chip, none hides. */
         fun chip(state: State, positionMs: Long): Segment? {
-            if (!owns(state)) return null
+            if (!tickClaim(state)) return null
             val hit = state.segments.indexOfFirst { positionMs in it.startMs until it.endMs }
             return if (hit < 0) null else state.segments[hit]
         }
@@ -112,8 +136,39 @@ class StaleSurfaceTest {
         val old = StaleSurface.State("video-a", listOf(StaleSurface.Segment(0, 10_000)))
         world.build(old, surface)
         val fresh = StaleSurface.State("video-b", emptyList())
+        world.build(fresh, surface)
         world.attach(fresh, surface)
         assertFalse(world.owns(old))
+    }
+
+    @Test
+    fun `a reopen after the recycle cycle still arms the chip`() {
+        val world = StaleSurface.World()
+        val chaptered = StaleSurface.State(
+            "video-a",
+            listOf(StaleSurface.Segment(0, 88_000), StaleSurface.Segment(88_000, 120_000)),
+        )
+        world.build(chaptered, surface)
+        assertEquals(0, world.chip(chaptered, 2_000)?.startMs)
+
+        // Recycle cycle: home, the chapter-less stream takes the surface.
+        val plain = StaleSurface.State("video-b", emptyList())
+        world.build(plain, surface)
+        assertEquals(null, world.chip(plain, 2_000))
+
+        // Reopen a chaptered video: the hand-off builds the new state first…
+        val reopened = StaleSurface.State(
+            "video-a",
+            listOf(StaleSurface.Segment(0, 88_000), StaleSurface.Segment(88_000, 120_000)),
+        )
+        world.build(reopened, surface)
+        // …and the old controller then re-attaches the recycled view for its old video.
+        world.attach(plain, surface)
+
+        // Inside the sponsor segment the chip must arm within the next ticks.
+        assertEquals(0, world.chip(reopened, 2_000)?.startMs, "the reopen never claimed the surface")
+        assertEquals(0, world.chip(reopened, 35_000)?.startMs)
+        assertEquals(null, world.chip(plain, 35_000), "the chapter-less state still renders")
     }
 
     // ---- the band cache of a recycled bar ------------------------------------

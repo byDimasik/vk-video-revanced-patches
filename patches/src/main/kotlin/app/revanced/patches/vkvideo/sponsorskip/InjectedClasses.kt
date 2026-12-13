@@ -143,7 +143,7 @@ internal val requiredMethods = mapOf(
         "onVideoChanged:2", "onViewAttached:2", "onRelease:1", "tick:1", "onSeek:2", "skip:3",
         "rememberView:2", "viewOf:1", "redraw:1", "stateOf:1", "put:2", "clear:1", "stop:1", "active:0", "rearm:2",
         "reload:1", "rememberVideo:2", "videoOf:1", "truthVideo:2", "postVideo:2", "rememberBar:1", "findBar:2", "track:1", "revive:0", "onMain:0", "mainHandler:0", "postMain:1", "trace:2", "log:1", "logInt:2",
-        "pairAlive:2", "videoAlive:2", "attachedTo:1", "stale:2", "surfaceOf:1",
+        "pairAlive:2", "videoAlive:2", "attachedTo:1", "stale:2", "surfaceOf:1", "claimFor:1", "nextClaim:0",
     ),
     SKIP_MAIN_CLASS to listOf("<init>:5", "run:0"),
     SKIP_BUTTON_CLASS to listOf("show:2", "hide:1", "dp:2", "minWidth:2", "place:1", "textColor:0", "anchorOf:1", "follow:1", "onPage:1", "owns:1", "indexAt:1", "dbg:4"),
@@ -156,14 +156,14 @@ internal val requiredMethods = mapOf(
 
 /** Added fields that a stale generation of the class can miss; methods alone do not catch them. */
 internal val requiredFields = mapOf(
-    SKIP_ENGINE_CLASS to listOf("MAIN", "VIDEOS", "BAR"),
+    SKIP_ENGINE_CLASS to listOf("MAIN", "VIDEOS", "BAR", "SEQ"),
     SEEK_SECTIONS_CLASS to listOf("CACHE"),
     SKIP_MAIN_CLASS to listOf("op", "state", "controller", "video", "target"),
     SKIP_STATE_CLASS to listOf(
         "view", "attachView", "button", "listener", "listenerView", "buttonView", "listenerContainer",
         "anchor", "bar", "anchorX", "anchorY", "lastIndex",
         "lastToastMs", "lastPosMs", "settleEndMs", "settleTicks", "stallTicks", "frozen",
-        "lastChangeMs", "emptyUntil", "deadTicks", "chipTicks", "detached", "seenPos", "video",
+        "lastChangeMs", "emptyUntil", "deadTicks", "chipTicks", "detached", "seenPos", "video", "claim",
     ),
     PLAYED_SECTIONS_CLASS to listOf("strength", "track", "fractionEnd", "boundary", "stamp"),
 )
@@ -769,6 +769,10 @@ private fun skipStateSmali(): String = """
     .field public frozen:Z
     .field public seenPos:Z
     .field public video:Lcom/vk/dto/common/VideoFile;
+    # Monotonic claim counter: the engine's SEQ at the video hand-off that built this
+    # state. A surface is owned by the NEWEST claim, not by the last writer — a late
+    # attach of an older state on a recycled view must not steal it back (#124).
+    .field public claim:J
 
     .method public constructor <init>(Lp73/a;$SEGMENT_ARRAY[ZLandroid/os/Handler;Ljava/lang/Runnable;)V
         .registers 7
@@ -794,6 +798,8 @@ private fun skipStateSmali(): String = """
         iput-boolean p1, p0, $SKIP_STATE_CLASS->detached:Z
         iput-boolean p1, p0, $SKIP_STATE_CLASS->frozen:Z
         iput-boolean p1, p0, $SKIP_STATE_CLASS->seenPos:Z
+        const-wide/16 p1, 0x0
+        iput-wide p1, p0, $SKIP_STATE_CLASS->claim:J
         return-void
     .end method
 """.trimIndent()
@@ -931,6 +937,9 @@ private fun skipEngineSmali(): String = """
     # Public: SkipButton.owns() reads it across classes; `private` is an
     # IllegalAccessError under ART (invisible to JVM tests) (#124 device round).
     .field public static LAST_OWNER:$SKIP_STATE_CLASS;
+    # Claim clock: bumped once per video hand-off. Ownership is decided by the newest
+    # claim, never by whoever wrote LAST_OWNER last (#124).
+    .field private static SEQ:J
 
     .method static constructor <clinit>()V
         .registers 2
@@ -1336,6 +1345,12 @@ private fun skipEngineSmali(): String = """
         invoke-static {v0, v12}, $SKIP_ENGINE_CLASS;->rememberView(Lp73/a;Landroid/view/View;)V
 
         :attached
+        # Stamp the build with a fresh claim before it is published; put() then
+        # hands the surface over. The stamp is what keeps a late attach of an older
+        # state from stealing the recycled view back (#124).
+        invoke-static {}, $SKIP_ENGINE_CLASS;->nextClaim()J
+        move-result-wide v6
+        iput-wide v6, v10, $SKIP_STATE_CLASS->claim:J
         invoke-static {v0, v10}, $SKIP_ENGINE_CLASS;->put(Lp73/a;$SKIP_STATE_CLASS;)V
         const-wide/16 v4, 0xfa
         invoke-virtual {v2, v11, v4, v5}, Landroid/os/Handler;->postDelayed(Ljava/lang/Runnable;J)Z
@@ -1363,7 +1378,7 @@ private fun skipEngineSmali(): String = """
     .end method
 
     .method public static onViewAttached(Lp73/a;Landroid/view/View;)V
-        .registers 7
+        .registers 14
         .param p0, "controller"
         .param p1, "view"
 
@@ -1375,7 +1390,23 @@ private fun skipEngineSmali(): String = """
         if-eqz v0, :rebuild
         iput-object p1, v0, $SKIP_STATE_CLASS->attachView:Landroid/view/View;
         iput-object p1, v0, $SKIP_STATE_CLASS->view:Landroid/view/View;
+        # A re-bound recycled item attaches the view for the OLD controller first; the
+        # video hand-off comes after. Publishing unconditionally let that older state
+        # steal the surface back from the just-built new state and veto it forever
+        # (2 of 3 legit re-opens armed no chip, #124). Only a not-older claim may take
+        # the surface here.
+        sget-object v7, $SKIP_ENGINE_CLASS->LAST_OWNER:$SKIP_STATE_CLASS;
+        if-eqz v7, :own
+        if-eq v7, v0, :own
+        iget-wide v8, v7, $SKIP_STATE_CLASS->claim:J
+        iget-wide v10, v0, $SKIP_STATE_CLASS->claim:J
+        cmp-long v7, v8, v10
+        if-lez v7, :keep
+
+        :own
         sput-object v0, $SKIP_ENGINE_CLASS->LAST_OWNER:$SKIP_STATE_CLASS;
+
+        :keep
         # The attach event is the fold trigger: re-parent and re-measure right here,
         # not on the next 250ms tick, so a mini hand-off cannot lose the race to the
         # stale surface the previous tick remembered.
@@ -1414,6 +1445,8 @@ private fun skipEngineSmali(): String = """
         if-eqz v0, :rebuild_post
         iput-object p1, v0, $SKIP_STATE_CLASS->attachView:Landroid/view/View;
         iput-object p1, v0, $SKIP_STATE_CLASS->view:Landroid/view/View;
+        # Same rule as the attached path: the rebuild already published its own,
+        # newer claim, so nothing to decide here.
         sput-object v0, $SKIP_ENGINE_CLASS->LAST_OWNER:$SKIP_STATE_CLASS;
 
         :rebuild_post
@@ -1664,6 +1697,17 @@ private fun skipEngineSmali(): String = """
         :yes
         const/4 v0, 0x1
         return v0
+    .end method
+
+    # Next value of the claim clock. Main thread only, like every state write.
+    .method private static nextClaim()J
+        .registers 3
+
+        sget-wide v0, $SKIP_ENGINE_CLASS->SEQ:J
+        const-wide/16 v1, 0x1
+        add-long/2addr v0, v1
+        sput-wide v0, $SKIP_ENGINE_CLASS->SEQ:J
+        return-wide v0
     .end method
 
     .method private static videoAlive($SKIP_STATE_CLASS;Lp73/a;)Z
@@ -2239,8 +2283,10 @@ private fun skipEngineSmali(): String = """
         # to. A hook burst (rotation, lock/unlock rebuild, preload hand-off) leaves
         # several state builds pointing at the same attached view through the global
         # LAST_VIEW fallback; without this gate each draws its own chip from its own
-        # frozen controller, and the stale one's text wins the z-order (#99).
-        invoke-static {v14}, $SKIP_BUTTON_CLASS;->owns($SKIP_STATE_CLASS;)Z
+        # frozen controller, and the stale one's text wins the z-order (#99). claimFor()
+        # also lets the newest claim take the surface back from an older state that
+        # re-attached the recycled view after the hand-off (#124).
+        invoke-static {v14}, $SKIP_ENGINE_CLASS;->claimFor($SKIP_STATE_CLASS;)Z
         move-result v2
         # if-eqz is "zero", i.e. a NON-owner: it hides. `if-nez` sent the owner itself to
         # the hide and let the stale states through (#124).
@@ -2579,6 +2625,47 @@ private fun skipEngineSmali(): String = """
         return-object v1
     .end method
 
+    # Tick-side claim: the state the tick resolved may take the surface back when the
+    # published owner is no newer than it is. A recycled view re-binds a NEW controller
+    # while the old one still holds its old video, and the old state's attach/redraw can
+    # publish itself as LAST_OWNER AFTER the hand-off — without this compare the incoming
+    # video's state stayed vetoed forever and armed no chip (2 of 3 re-opens, #124).
+    # Returns true when the state may render this surface.
+    .method private static claimFor($SKIP_STATE_CLASS;)Z
+        .registers 8
+        .param p0, "state"
+
+        if-eqz p0, :deny
+        iget-object v0, p0, $SKIP_STATE_CLASS->view:Landroid/view/View;
+        if-eqz v0, :deny
+        invoke-virtual {v0}, Landroid/view/View;->isAttachedToWindow()Z
+        move-result v1
+        if-eqz v1, :deny
+        sget-object v1, $SKIP_ENGINE_CLASS->LAST_OWNER:$SKIP_STATE_CLASS;
+        if-eqz v1, :claim
+        if-eq v1, p0, :claim
+        iget-object v2, v1, $SKIP_STATE_CLASS->attachView:Landroid/view/View;
+        # Another surface: the two states own two surfaces, claiming here churns nothing.
+        if-eq v2, v0, :claim
+        # Same surface: only a strictly newer claim outranks this state.
+        iget-wide v4, v1, $SKIP_STATE_CLASS->claim:J
+        iget-wide v2, p0, $SKIP_STATE_CLASS->claim:J
+        cmp-long v5, v4, v2
+        if-lez v5, :claim
+        const/4 v0, 0x0
+        return v0
+
+        :claim
+        iput-object v0, p0, $SKIP_STATE_CLASS->attachView:Landroid/view/View;
+        sput-object p0, $SKIP_ENGINE_CLASS->LAST_OWNER:$SKIP_STATE_CLASS;
+        const/4 v0, 0x1
+        return v0
+
+        :deny
+        const/4 v0, 0x0
+        return v0
+    .end method
+
     .method private static put(Lp73/a;$SKIP_STATE_CLASS;)V
         .registers 5
 
@@ -2677,6 +2764,13 @@ private fun skipEngineSmali(): String = """
         iput-object v0, p0, $SKIP_STATE_CLASS->buttonView:Landroid/view/View;
         iput-object v0, p0, $SKIP_STATE_CLASS->listenerContainer:Landroid/view/View;
         iput-object v0, p0, $SKIP_STATE_CLASS->attachView:Landroid/view/View;
+        # A dead owner must not veto: it holds no attach view any more, so drop it from
+        # the ownership slot as well (#124).
+        sget-object v1, $SKIP_ENGINE_CLASS->LAST_OWNER:$SKIP_STATE_CLASS;
+        if-ne v1, p0, :keep_owner
+        sput-object v0, $SKIP_ENGINE_CLASS->LAST_OWNER:$SKIP_STATE_CLASS;
+
+        :keep_owner
         iget-object v5, p0, $SKIP_STATE_CLASS->button:Landroid/widget/TextView;
         if-eqz v5, :overlay
         # The ticker dies below, so this state can no longer hide itself later: hide now.
@@ -5485,7 +5579,7 @@ private fun skipButtonSmali(): String = """
     # resort is the global LAST_VIEW, so attachment alone is not ownership: the state's
     # OWN attachView must be the very view the tick resolved.
     .method public static owns($SKIP_STATE_CLASS;)Z
-        .registers 4
+        .registers 7
         .param p0, "state"
 
         if-eqz p0, :deny
@@ -5508,7 +5602,15 @@ private fun skipButtonSmali(): String = """
         if-eqz v1, :allow
         if-eq v1, p0, :allow
         iget-object v1, v1, $SKIP_STATE_CLASS->attachView:Landroid/view/View;
-        if-eq v1, v0, :deny
+        if-ne v1, v0, :allow
+        # Same view: the owner only vetoes while its claim is newer. An older claim that
+        # re-attached the recycled view after the hand-off must not keep the surface
+        # (2 of 3 legit re-opens armed no chip, #124).
+        sget-object v1, $SKIP_ENGINE_CLASS->LAST_OWNER:$SKIP_STATE_CLASS;
+        iget-wide v4, v1, $SKIP_STATE_CLASS->claim:J
+        iget-wide v2, p0, $SKIP_STATE_CLASS->claim:J
+        cmp-long v5, v4, v2
+        if-lez v5, :allow
 
         :allow
         const/4 v0, 0x1
