@@ -201,13 +201,36 @@ class StaleSurfaceTest {
         assertTrue(deadline > 0 && tick.substring(deadline).contains("if-lez v4, :load"), "the deadline no longer retries")
     }
 
+    private object Seed {
+        const val TOL = 1500L
+        /** Reference copy: live report, else the retained seek target, else remembered. */
+        fun target(live: Long, settleEnd: Long, last: Long): Long = when {
+            live != -1L -> live
+            settleEnd != 0L -> settleEnd - TOL
+            else -> last
+        }
+    }
+
+    @Test
+    fun `the load rearm can fall back to a retained seek target`() {
+        assertEquals(45_000, Seed.target(45_000, 46_500, 0), "a live report is not used")
+        // The field pos was -1 and onSeek armed the gate at 46_500: the target survives.
+        assertEquals(45_000, Seed.target(-1, 46_500, 0), "an unavailable position lost the seek target")
+        assertEquals(20_000, Seed.target(-1, 0, 20_000), "a disarmed gate does not fall back to lastPos")
+    }
+
     @Test
     fun `loading re-arms an early seek over the restored flags`() {
         val tick = engineMethod(".method public static tick")
         val load = tick.indexOf(":load")
         val rearm = tick.indexOf("->rearm(", load)
         assertTrue(rearm > load, "a seek landing before the first load is lost to the restored flags")
-        assertTrue(tick.substring(load, rearm).contains("->getPosition()J"), "the rearm does not use the live position")
+        val read = tick.indexOf("->getPosition()J", load)
+        val settle = tick.indexOf("settleEndMs:J", read)
+        val last = tick.indexOf("lastPosMs:J", load)
+        assertTrue(read in load until rearm, "the rearm does not read the live position")
+        assertTrue(settle in read until rearm, "the retained seek target is not a fallback")
+        assertTrue(last in settle until rearm, "the remembered position is not the last fallback")
     }
 
     // ---- the band cache of a recycled bar ------------------------------------

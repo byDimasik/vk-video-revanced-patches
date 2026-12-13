@@ -2010,7 +2010,22 @@ private fun skipEngineSmali(): String = """
         move-result-wide v2
         const-wide/16 v4, -0x1
         cmp-long v6, v2, v4
-        if-nez v6, :rearm_ok
+        # A zero compare is "minus one": fall back to the retained discontinuity target,
+        # which is the seek that landed before this load (onSeek armed it), then to the
+        # remembered position. Only a live report is used as is.
+        if-eqz v6, :rearm_fallback
+        goto :rearm_ok
+
+        :rearm_fallback
+        iget-wide v2, v14, $SKIP_STATE_CLASS->settleEndMs:J
+        const-wide/16 v4, 0x0
+        cmp-long v6, v2, v4
+        if-eqz v6, :rearm_last
+        const-wide/16 v4, $SETTLE_TOLERANCE_MS
+        sub-long/2addr v2, v4
+        goto :rearm_ok
+
+        :rearm_last
         iget-wide v2, v14, $SKIP_STATE_CLASS->lastPosMs:J
 
         :rearm_ok
