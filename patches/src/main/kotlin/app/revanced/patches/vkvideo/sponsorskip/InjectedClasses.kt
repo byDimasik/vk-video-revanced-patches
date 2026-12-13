@@ -814,7 +814,8 @@ private fun skipTickSmali(): String = """
     .end method
 
     .method public run()V
-        .registers 1
+        # p0 is the only register with .registers 1; the state read would land in it (#124).
+        .registers 2
 
         iget-object v0, p0, $SKIP_TICK_CLASS->state:$SKIP_STATE_CLASS;
         invoke-static {v0}, $SKIP_ENGINE_CLASS->tick($SKIP_STATE_CLASS;)V
@@ -3232,16 +3233,18 @@ private fun playedSectionsSmali(): String = """
         iget-object v0, p0, $PLAYED_SECTIONS_CLASS;->thin:Ljava/lang/reflect/Field;
         move-object v11, v0
         # A container family (is7/c) keeps its height on a layer, not on the bound source:
-        # the thin field is then read from that layer instead (#124).
-        iget-object v12, p0, $PLAYED_SECTIONS_CLASS;->thickHost:Ljava/lang/Object;
-        if-nez v12, :thin_source
+        # the thin field is then read from that layer instead (#124). The host MUST NOT go
+        # into p0: every field op below is written against `this`, so clobbering the p0
+        # register with an Object left ART unable to verify the class (#124 device round).
+        iget-object v2, p0, $PLAYED_SECTIONS_CLASS;->thickHost:Ljava/lang/Object;
+        if-nez v2, :thin_source
         goto :thin_read
 
         :thin_source
-        move-object v12, v3
+        move-object v2, v3
 
         :thin_read
-        invoke-virtual {v11, v12}, Ljava/lang/reflect/Field;->getFloat(Ljava/lang/Object;)F
+        invoke-virtual {v11, v2}, Ljava/lang/reflect/Field;->getFloat(Ljava/lang/Object;)F
         move-result v1
         iput v1, p0, $PLAYED_SECTIONS_CLASS;->thick:F
         iget-boolean v11, p0, $PLAYED_SECTIONS_CLASS;->round:Z
@@ -3767,10 +3770,12 @@ private fun playedSectionsSmali(): String = """
     .end method
 
     .method private colour()I
-        .registers 17
+        .registers 18
 
-        # p0 is v16, which a 4-bit field cannot address, so it is parked in v15 first; the
-        # wide reads below clobber v11-v14 and the result accumulator lives in v16 (#89).
+        # p0 is v17, which a 4-bit field cannot address, so it is parked in v15 first; the
+        # wide reads below clobber v11-v14 and the result accumulator lives in v16. The
+        # extra register keeps v16 free: at 17 registers it WAS p0 and the accumulator
+        # retyped it, leaving no receiver to write the found fraction back to (#89, #124).
         move-object/from16 v15, p0
         iget-object v0, v15, $PLAYED_SECTIONS_CLASS;->segments:$SEGMENT_ARRAY
         if-eqz v0, :native
@@ -5656,7 +5661,9 @@ private fun skipClickSmali(): String = """
     .end method
 
     .method public onClick(Landroid/view/View;)V
-        .registers 3
+        # p0 is occupied by `this` + the view in .registers 3 and `iget v1, p0` would write
+        # it; five registers give v0-v2 as plain locals (#124).
+        .registers 5
 
         iget-object v0, p0, $SKIP_CLICK_CLASS->state:$SKIP_STATE_CLASS;
         iget v1, p0, $SKIP_CLICK_CLASS->index:I

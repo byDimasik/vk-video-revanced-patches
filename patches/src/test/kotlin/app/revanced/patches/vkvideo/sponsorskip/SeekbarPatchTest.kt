@@ -267,7 +267,8 @@ class SeekbarPatchTest {
         assertFalse(colour.contains("0x7f7fffff"), "the nearest-start distance seed survived")
         // `iget-wide` clobbers the register after its base (11-12, 13-14), so the accumulator
         // must live outside that window or the verifier rejects the class (#89 device VerifyError).
-        assertTrue(colour.contains(".registers 17"), "the accumulator register was not widened")
+        // 18 registers also move p0 off v16, so the accumulator no longer retypes `this` (#124).
+        assertTrue(colour.contains(".registers 18"), "the accumulator register was not widened")
         assertTrue(colour.contains("const/16 v16, 0x0") && colour.contains("cmpl-float v14, v5, v16"), "the accumulator is not v16")
         assertFalse(colour.contains("cmpl-float v14, v5, v12"), "the accumulator sits in the wide-read window")
         // The diagnostics are gated: compared against zero is fine, but `sget v, ...; if-eqz v`
@@ -932,7 +933,7 @@ class SeekbarPatchTest {
         val read = draw.indexOf("getFloat(Ljava/lang/Object;)F")
         assertTrue(host in 1 until read, "the layer host is not consulted before the thickness read")
         val fallback = draw.substringAfter("\n        :thin_source\n").substringBefore("\n        :thin_read\n")
-        assertTrue(fallback.contains("move-object v12, v3"), "the source fallback for the thickness is gone")
+        assertTrue(fallback.contains("move-object v2, v3"), "the source fallback for the thickness is gone")
         assertTrue(
             Regex("""(?s)thickHost:Ljava/lang/Object;.*?if-nez v\d+, :thin_source.*?move-object v\d+, v3""")
                 .containsMatchIn(draw),
