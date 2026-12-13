@@ -2855,13 +2855,22 @@ private fun playedSectionsSmali(): String = """
         #   is7/c  page layer container, List<Float> 0..10000    -> c (+ layer height)
         #   is7/e  redesign line,        List<Float> 0..1       -> q/g
         # Anything else falls through to the is7/b map and degrades to flat if absent.
-        if-eqz v0, :objects
+        # if-nez: the family label is taken on a MATCH (instance-of yields 1), the next
+        # check on a miss; the last miss lands on the legacy object map.
+        if-nez v0, :check_page
+        goto :objects
+        :check_page
         instance-of v0, p1, Lis7/c;
-        if-eqz v0, :scaled_spans
+        if-nez v0, :check_line
+        goto :scaled_spans
+        :check_line
         instance-of v0, p1, Lis7/e;
-        if-eqz v0, :spans
+        if-nez v0, :check_rect
+        goto :spans
+        :check_rect
         instance-of v0, p1, Lyr7/b;
-        if-eqz v0, :rect_objects
+        if-nez v0, :objects
+        goto :rect_objects
 
         :objects
         const-string v2, "d"
@@ -2935,7 +2944,8 @@ private fun playedSectionsSmali(): String = """
         check-cast v4, Ljava/util/List;
         invoke-interface {v4}, Ljava/util/List;->isEmpty()Z
         move-result v5
-        if-eqz v5, :inset_thin
+        # if-nez: isEmpty()==1 (empty) takes the inset fallback, 0 uses the layer.
+        if-nez v5, :inset_thin
         const/4 v5, 0x0
         invoke-interface {v4, v5}, Ljava/util/List;->get(I)Ljava/lang/Object;
         move-result-object v5
@@ -3477,6 +3487,11 @@ private fun playedSectionsSmali(): String = """
         check-cast v3, Ljava/lang/Number;
         invoke-virtual {v3}, Ljava/lang/Number;->floatValue()F
         move-result v5
+        # The family's own scale (is7/c: 0..10000, is7/e: 0..1) is divided out FIRST:
+        # colour() compares the stored fractions against segment/duration ratios, so they
+        # have to be normalised, not raw list values.
+        iget v14, v15, $PLAYED_SECTIONS_CLASS;->scale:F
+        div-float v5, v5, v14
         iput v5, v15, $PLAYED_SECTIONS_CLASS;->fraction:F
         add-int/lit8 v3, v1, 0x1
         invoke-interface {v0, v3}, Ljava/util/List;->get(I)Ljava/lang/Object;
@@ -3484,12 +3499,9 @@ private fun playedSectionsSmali(): String = """
         check-cast v3, Ljava/lang/Number;
         invoke-virtual {v3}, Ljava/lang/Number;->floatValue()F
         move-result v7
-        iput v7, v15, $PLAYED_SECTIONS_CLASS;->fractionEnd:F
-        # Fractions to pixels: the list is ordered by the app already, so only the
-        # family's own scale (is7/c: 0..10000, is7/e: 0..1) has to be divided out.
-        iget v14, v15, $PLAYED_SECTIONS_CLASS;->scale:F
-        div-float v5, v5, v14
         div-float v7, v7, v14
+        iput v7, v15, $PLAYED_SECTIONS_CLASS;->fractionEnd:F
+        # Fractions to pixels (the list is ordered by the app already).
         iget v13, v15, $PLAYED_SECTIONS_CLASS;->width:I
         int-to-float v13, v13
         mul-float v5, v5, v13

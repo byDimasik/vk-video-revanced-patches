@@ -814,6 +814,28 @@ class SeekbarPatchTest {
         assertTrue(round in 1 until page, "the round family is not classified first")
         assertTrue(page in 1 until line, "the layer container is not classified before the line")
         assertTrue(line in 1 until composite, "the line family is not classified before the rect layer")
+        // Routing, not just order: a match (instance-of == 1) goes to the family's map via
+        // `if-nez` + `goto`, a miss continues to the next check. `if-eqz <family>` alone
+        // would send every miss into the family and every match down the fall-through.
+        listOf(
+            "Lis7/b;" to ":objects",
+            "Lis7/c;" to ":scaled_spans",
+            "Lis7/e;" to ":spans",
+            "Lyr7/b;" to ":rect_objects",
+        ).forEach { (family, target) ->
+            val check = bind.substringAfter("instance-of v0, p1, $family")
+            val head = check.substringBefore("\n\n        :")
+            assertTrue(
+                Regex("""if-nez v0, :\w+\s+goto $target""").containsMatchIn(head) ||
+                    Regex("""if-nez v0, $target""").containsMatchIn(head),
+                "$family does not route a match to $target",
+            )
+        }
+        assertTrue(
+            bind.substringAfter("instance-of v0, p1, Lyr7/b;").substringBefore("\n\n        :")
+                .contains("if-nez v0, :objects"),
+            "an unknown source does not fall through to the legacy object map",
+        )
 
         val pageBind = bind.substringAfter("\n        :scaled_spans\n").substringBefore("\n        :spans\n")
         assertTrue(
@@ -885,6 +907,16 @@ class SeekbarPatchTest {
         assertTrue(reader.contains("add-int/lit8 v3, v1, 0x1"), "the reader does not pair consecutive boundaries")
         assertTrue(reader.contains("div-float v5, v5, v14"), "the start boundary is not scaled to a fraction")
         assertTrue(reader.contains("div-float v7, v7, v14"), "the end boundary is not scaled to a fraction")
+        // colour() compares fractions against segment ratios: the scale must be divided out
+        // BEFORE the value is stored, not only before the pixel multiply.
+        assertTrue(
+            reader.indexOf("div-float v5, v5, v14") < reader.indexOf(smali("$PLAYED_SECTIONS_CLASS;->fraction:F")),
+            "the start fraction is stored unnormalised",
+        )
+        assertTrue(
+            reader.indexOf("div-float v7, v7, v14") < reader.indexOf(smali("$PLAYED_SECTIONS_CLASS;->fractionEnd:F")),
+            "the end fraction is stored unnormalised",
+        )
         assertTrue(reader.contains(smali("$PLAYED_SECTIONS_CLASS;->fractionEnd:F")), "the span end is not stored for colour()")
         assertTrue(Regex("""if-lt v2, v3, :done""").containsMatchIn(reader), "the two-boundary floor is inverted")
     }
@@ -901,6 +933,11 @@ class SeekbarPatchTest {
         assertTrue(host in 1 until read, "the layer host is not consulted before the thickness read")
         val fallback = draw.substringAfter("\n        :thin_source\n").substringBefore("\n        :thin_read\n")
         assertTrue(fallback.contains("move-object v12, v3"), "the source fallback for the thickness is gone")
+        assertTrue(
+            Regex("""(?s)thickHost:Ljava/lang/Object;.*?if-nez v\d+, :thin_source.*?move-object v\d+, v3""")
+                .containsMatchIn(draw),
+            "the host is not preferred over the source for the thickness",
+        )
     }
 
     @Test

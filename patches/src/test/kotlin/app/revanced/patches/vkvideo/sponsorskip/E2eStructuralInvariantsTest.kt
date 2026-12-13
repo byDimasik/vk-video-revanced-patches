@@ -797,10 +797,29 @@ class E2eStructuralInvariantsTest {
         val page = bind.substringAfter("\n        :scaled_spans\n").substringBefore("\n        :spans\n")
         assertTrue(page.contains("const-string v2, \"c\""), "the container boundary list is not bound")
         assertTrue(page.contains("const/16 v2, 0x2710"), "the container scale is not recorded")
+        // Routing must be pinned per family, not by label order: a match takes its own map.
+        listOf(
+            "Lis7/c;" to ":scaled_spans",
+            "Lis7/e;" to ":spans",
+            "Lyr7/b;" to ":rect_objects",
+        ).forEach { (family, target) ->
+            val head = bind.substringAfter("instance-of v0, p1, $family").substringBefore("\n\n        :")
+            assertTrue(
+                Regex("""if-nez v0, :\w+\s+goto $target""").containsMatchIn(head),
+                "$family does not route a match to $target",
+            )
+        }
         val draw = method(PLAYED_SECTIONS_CLASS, ".method public draw", "draw()")
         val dispatch = draw.substringAfter(smali("$PLAYED_SECTIONS_CLASS;->boundary:Z")).substringBefore(":source")
         assertTrue(Regex("""if-nez v\d+, :rects""").containsMatchIn(dispatch), "the boundary dispatch is inverted")
-        assertTrue(dispatch.contains(smali("$PLAYED_SECTIONS_CLASS;->drawSpans()V")), "the boundary mode misses drawSpans")
+        assertTrue(
+            dispatch.indexOf(smali("$PLAYED_SECTIONS_CLASS;->drawSpans()V")) < dispatch.indexOf("\n        :rects"),
+            "the boundary mode misses drawSpans",
+        )
+        assertTrue(
+            dispatch.substringAfter("\n        :rects").contains(smali("$PLAYED_SECTIONS_CLASS;->drawRects()V")),
+            "the object mode misses drawRects",
+        )
     }
 
     @Test
