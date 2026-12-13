@@ -928,7 +928,9 @@ private fun skipEngineSmali(): String = """
     .field private static final MAIN:Landroid/os/Handler;
     .field private static volatile LAST_VIEW:Landroid/view/View;
     .field private static ACTIVE:$SKIP_STATE_CLASS;
-    .field private static LAST_OWNER:$SKIP_STATE_CLASS;
+    # Public: SkipButton.owns() reads it across classes; `private` is an
+    # IllegalAccessError under ART (invisible to JVM tests) (#124 device round).
+    .field public static LAST_OWNER:$SKIP_STATE_CLASS;
 
     .method static constructor <clinit>()V
         .registers 2
