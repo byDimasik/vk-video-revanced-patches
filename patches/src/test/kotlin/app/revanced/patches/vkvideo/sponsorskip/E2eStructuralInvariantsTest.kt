@@ -786,16 +786,20 @@ class E2eStructuralInvariantsTest {
         // class (if-eqz on the is7/e answer enters the q bind) and draw must route the
         // boundary mode to drawSpans, never into the object walk.
         val bind = method(PLAYED_SECTIONS_CLASS, ".method private bind", "bind()")
-        assertTrue(
-            Regex("""(?s)instance-of v\d+, p1, Lis7/e;.*?if-nez v\d+, :bound""").containsMatchIn(bind),
-            "the boundary family branch is inverted",
-        )
-        val bound = bind.substringAfter("\n        :bound\n").substringBefore(":try_end")
-        assertTrue(bound.contains("const-string v2, \"q\""), "the boundary list field is not bound")
-        assertTrue(bound.contains(smali("$PLAYED_SECTIONS_CLASS;->boundary:Z")), "the boundary mode is not recorded")
+        // Every family is classified; the boundary families are the two Float-list sources
+        // (is7/e line, is7/c container) and each binds its own list.
+        listOf("Lis7/c;", "Lis7/e;", "Lyr7/b;").forEach { family ->
+            assertTrue(bind.contains("instance-of v0, p1, $family"), "the $family family is not classified")
+        }
+        val line = bind.substringAfter("\n        :spans\n").substringBefore("\n        :spanned\n")
+        assertTrue(line.contains("const-string v2, \"q\""), "the boundary list field is not bound")
+        assertTrue(bind.contains(smali("$PLAYED_SECTIONS_CLASS;->boundary:Z")), "the boundary mode is not recorded")
+        val page = bind.substringAfter("\n        :scaled_spans\n").substringBefore("\n        :spans\n")
+        assertTrue(page.contains("const-string v2, \"c\""), "the container boundary list is not bound")
+        assertTrue(page.contains("const/16 v2, 0x2710"), "the container scale is not recorded")
         val draw = method(PLAYED_SECTIONS_CLASS, ".method public draw", "draw()")
         val dispatch = draw.substringAfter(smali("$PLAYED_SECTIONS_CLASS;->boundary:Z")).substringBefore(":source")
-        assertTrue(Regex("""if-nez v\d+, :spans""").containsMatchIn(dispatch), "the boundary dispatch is inverted")
+        assertTrue(Regex("""if-nez v\d+, :rects""").containsMatchIn(dispatch), "the boundary dispatch is inverted")
         assertTrue(dispatch.contains(smali("$PLAYED_SECTIONS_CLASS;->drawSpans()V")), "the boundary mode misses drawSpans")
     }
 

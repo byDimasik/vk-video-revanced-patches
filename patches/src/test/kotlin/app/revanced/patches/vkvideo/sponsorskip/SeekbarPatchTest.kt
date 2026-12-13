@@ -206,7 +206,7 @@ class SeekbarPatchTest {
         listOf("d", "a", "b", "e", "f").forEach {
             assertTrue(init.contains("const-string v2, \"$it\""), "the round field $it is not resolved")
         }
-        assertTrue(init.contains("const-class v1, Lyr7/a;"), "the rect item class is not resolved")
+        assertTrue(init.contains("const-class v2, Lyr7/a;"), "the rect item class is not resolved")
         assertTrue(drawable.substringAfter(".method public constructor <init>").contains("->bind(Landroid/graphics/drawable/Drawable;)V"), "the constructor does not use the binder")
         assertTrue(drawable.contains(".method private static field(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;"))
         val rounds = drawable.substringAfter(".method private drawRounds")
@@ -799,60 +799,108 @@ class SeekbarPatchTest {
     }
 
     @Test
-    fun `the binder classifies the redesign boundary drawable and binds its boundary list`() {
-        // The device CCE (#122): is7/e has no interval objects — its `b` is an I colour and
-        // the boundaries live in the p/q Float lists, so the non-round `b` bind alone throws
-        // ClassCastException on the first draw of the redesign line.
+    fun `the binder gives every source family its own field map`() {
+        // #124 device round: the shared "classic" map (list=b, thin=a) assumed interval
+        // objects behind `b`, but on is7/c `b` is an I colour and the boundaries sit in
+        // `c` (List<Float>, 0..10000) -> ClassCastException on every draw. One branch per
+        // family, and the branch order must start with the round layer so is7/b keeps
+        // its Pair map.
         val drawable = sources[PLAYED_SECTIONS_CLASS]!!
         val bind = drawable.substringAfter(".method private bind").substringBefore(".end method")
-        assertTrue(bind.contains("instance-of v0, p1, Lis7/e;"), "the binder does not recognise the boundary family")
-        val bound = bind.substringAfter("\n        :bound\n").substringBefore(":try_end")
+        val round = bind.indexOf("instance-of v0, p1, Lis7/b;")
+        val page = bind.indexOf("instance-of v0, p1, Lis7/c;")
+        val line = bind.indexOf("instance-of v0, p1, Lis7/e;")
+        val composite = bind.indexOf("instance-of v0, p1, Lyr7/b;")
+        assertTrue(round in 1 until page, "the round family is not classified first")
+        assertTrue(page in 1 until line, "the layer container is not classified before the line")
+        assertTrue(line in 1 until composite, "the line family is not classified before the rect layer")
+
+        val pageBind = bind.substringAfter("\n        :scaled_spans\n").substringBefore("\n        :spans\n")
         assertTrue(
-            bound.contains("const-string v2, \"q\"") &&
-                bound.indexOf("const-string v2, \"q\"") < bound.indexOf(smali("$PLAYED_SECTIONS_CLASS;->list:Ljava/lang/reflect/Field;")),
-            "the boundary family does not bind its interval list (q)",
+            pageBind.indexOf("const-string v2, \"c\"") in 1 until pageBind.indexOf(smali("$PLAYED_SECTIONS_CLASS;->list:Ljava/lang/reflect/Field;")),
+            "is7/c does not bind its own boundary list (c)",
+        )
+        assertTrue(pageBind.contains("const-string v2, \"e\""), "is7/c does not reach its layer list for the band height")
+        assertTrue(pageBind.contains(smali("iput-object v5, p0, $PLAYED_SECTIONS_CLASS;->thickHost:Ljava/lang/Object;")), "the layer height host is not recorded")
+        assertTrue(pageBind.contains("const-class v2, Lis7/b;"), "the layer height field is not resolved on is7/b")
+        assertTrue(pageBind.contains("const/16 v2, 0x2710"), "the is7/c 0..10000 scale is not recorded")
+        assertTrue(pageBind.contains(smali("$PLAYED_SECTIONS_CLASS;->scale:F")), "the scale is not stored")
+
+        val lineBind = bind.substringAfter("\n        :spans\n").substringBefore("\n        :spanned\n")
+        assertTrue(
+            lineBind.indexOf("const-string v2, \"q\"") in 1 until lineBind.indexOf(smali("$PLAYED_SECTIONS_CLASS;->list:Ljava/lang/reflect/Field;")),
+            "is7/e does not bind its boundary list (q)",
         )
         assertTrue(
-            bound.contains("const-string v2, \"g\"") &&
-                bound.indexOf("const-string v2, \"g\"") < bound.indexOf(smali("$PLAYED_SECTIONS_CLASS;->thin:Ljava/lang/reflect/Field;")),
-            "the boundary family does not bind its line thickness (g)",
+            lineBind.indexOf("const-string v2, \"g\"") in 1 until lineBind.indexOf(smali("$PLAYED_SECTIONS_CLASS;->thin:Ljava/lang/reflect/Field;")),
+            "is7/e does not bind its line thickness (g)",
         )
-        assertTrue(bound.contains(smali("$PLAYED_SECTIONS_CLASS;->boundary:Z")), "the boundary mode is not recorded")
-        // The class check must guard the branch: `if-eqz` on the is7/e answer enters :bound,
-        // and only a non-boundary source falls through to the classic object binds.
+
+        // The scale defaults to 1 (is7/e boundaries are already fractions) and only the
+        // container branch replaces it.
+        val head = bind.substringBefore(":try_start")
+        assertTrue(head.contains("const/high16 v0, 0x3f800000"), "the default boundary scale is missing")
+        assertFalse(lineBind.contains("const/16 v2, 0x2710"), "the line family inherits the container scale")
+
+        val rectBind = bind.substringAfter("\n        :rect_objects\n").substringBefore("\n        :scaled_spans\n")
         assertTrue(
-            Regex("""(?s)instance-of v\d+, p1, Lis7/e;.*?if-nez v\d+, :bound""").containsMatchIn(bind),
-            "the boundary branch is inverted",
+            rectBind.indexOf("const-string v2, \"b\"") in 1 until rectBind.indexOf(smali("$PLAYED_SECTIONS_CLASS;->list:Ljava/lang/reflect/Field;")),
+            "yr7/b does not bind its rect list (b)",
         )
-        val classic = bind.substringAfter(smali("instance-of v0, p1, Lis7/e;")).substringAfter(":bound")
-        assertTrue(classic.contains("const-string v2, \"b\""), "the classic family lost its object-list bind")
+        assertTrue(rectBind.contains("const-class v2, Lyr7/a;"), "the yr7/a item fields are not resolved")
+
+        assertTrue(bind.contains(smali("$PLAYED_SECTIONS_CLASS;->boundary:Z")), "the boundary mode is never recorded")
+        assertTrue(bind.contains(":flat"), "the binder does not degrade to the flat draw")
         assertTrue(requiredMethods.getValue(PLAYED_SECTIONS_CLASS).contains("drawSpans:0"), "drawSpans is not in the method contract")
-        assertTrue(requiredFields.getValue(PLAYED_SECTIONS_CLASS).contains("boundary"), "the boundary flag is not in the field contract")
+        assertTrue(
+            requiredFields.getValue(PLAYED_SECTIONS_CLASS).containsAll(listOf("boundary", "scale", "thickHost")),
+            "the bind state fields are not in the field contract",
+        )
     }
 
     @Test
     fun `boundary sources dispatch to drawSpans instead of the object walk`() {
         val drawable = sources[PLAYED_SECTIONS_CLASS]!!
         val draw = drawable.substringAfter(".method public draw").substringBefore(".end method")
-        val spans = draw.substringAfter(":spans").substringBefore(":source")
+        val rect = draw.substringAfter("\n        :rect\n")
         assertTrue(
             draw.contains(smali("$PLAYED_SECTIONS_CLASS;->boundary:Z")) &&
-                draw.indexOf(smali("$PLAYED_SECTIONS_CLASS;->boundary:Z")) < draw.indexOf(":spans"),
+                draw.indexOf(smali("$PLAYED_SECTIONS_CLASS;->boundary:Z")) < draw.indexOf(":rects"),
             "the draw path does not check the boundary mode",
         )
-        assertTrue(Regex("""(?s)boundary:Z.*?if-nez v\d+, :spans""").containsMatchIn(draw), "the boundary dispatch polarity is inverted")
-        assertTrue(spans.contains(smali("$PLAYED_SECTIONS_CLASS;->drawSpans()V")), "the boundary mode does not reach drawSpans")
+        assertTrue(Regex("""(?s)boundary:Z.*?if-nez v\d+, :rects""").containsMatchIn(draw), "the boundary dispatch polarity is inverted")
+        assertTrue(
+            rect.indexOf(smali("$PLAYED_SECTIONS_CLASS;->drawSpans()V")) < rect.indexOf("\n        :rects"),
+            "a boundary source does not reach drawSpans first",
+        )
+        assertTrue(
+            draw.substringAfter("\n        :rects\n").substringBefore("\n        :source\n").contains(smali("$PLAYED_SECTIONS_CLASS;->drawRects()V")),
+            "the object family does not reach drawRects",
+        )
         // Floats in a boundary list: the reader must widen through Number, never cast to a
-        // Pair/List item shape.
+        // Pair/List item shape, and it must divide the family scale out.
         val reader = drawable.substringAfter(".method private drawSpans").substringBefore(".end method")
         assertTrue(reader.contains("check-cast v3, Ljava/lang/Number;"), "boundary items are not read as Numbers")
         assertTrue(reader.contains("floatValue()F"), "boundary items are not converted to floats")
-        assertTrue(
-            reader.indexOf("add-int/lit8 v3, v1, 0x1") > 0,
-            "the reader does not pair consecutive boundaries",
-        )
+        assertTrue(reader.contains("add-int/lit8 v3, v1, 0x1"), "the reader does not pair consecutive boundaries")
+        assertTrue(reader.contains("div-float v5, v5, v14"), "the start boundary is not scaled to a fraction")
+        assertTrue(reader.contains("div-float v7, v7, v14"), "the end boundary is not scaled to a fraction")
         assertTrue(reader.contains(smali("$PLAYED_SECTIONS_CLASS;->fractionEnd:F")), "the span end is not stored for colour()")
         assertTrue(Regex("""if-lt v2, v3, :done""").containsMatchIn(reader), "the two-boundary floor is inverted")
+    }
+
+    @Test
+    fun `the thickness of a container source is read from its layer`() {
+        // is7/c has no thickness field of its own: reading thin off the container is a
+        // NoSuchField/CCE. draw must prefer the bound layer host and fall back to the
+        // source only when no host exists.
+        val drawable = sources[PLAYED_SECTIONS_CLASS]!!
+        val draw = drawable.substringAfter(".method public draw").substringBefore(".end method")
+        val host = draw.indexOf(smali("$PLAYED_SECTIONS_CLASS;->thickHost:Ljava/lang/Object;"))
+        val read = draw.indexOf("getFloat(Ljava/lang/Object;)F")
+        assertTrue(host in 1 until read, "the layer host is not consulted before the thickness read")
+        val fallback = draw.substringAfter("\n        :thin_source\n").substringBefore("\n        :thin_read\n")
+        assertTrue(fallback.contains("move-object v12, v3"), "the source fallback for the thickness is gone")
     }
 
     @Test

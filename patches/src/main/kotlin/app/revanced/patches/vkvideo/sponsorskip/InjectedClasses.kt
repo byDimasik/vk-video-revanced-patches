@@ -165,7 +165,7 @@ internal val requiredFields = mapOf(
         "lastToastMs", "lastPosMs", "settleEndMs", "settleTicks", "stallTicks", "frozen",
         "lastChangeMs", "emptyUntil", "deadTicks", "chipTicks", "detached", "seenPos", "video",
     ),
-    PLAYED_SECTIONS_CLASS to listOf("strength", "track", "fractionEnd", "boundary"),
+    PLAYED_SECTIONS_CLASS to listOf("strength", "track", "fractionEnd", "boundary", "scale", "thickHost"),
 )
 
 private fun categorySmali(): String = """
@@ -2779,9 +2779,15 @@ private fun playedSectionsSmali(): String = """
     # framework ColorDrawable, see SeekbarSections.apply): the bands are then drawn straight
     # from the engine segments instead of an app list (#118).
     .field private flat:Z
-    # The redesign line source (is7/e) carries boundary lists of Floats, not interval
-    # objects: drawSpans paints the spans between consecutive boundaries (#122).
+    # Boundary sources (is7/e line, is7/c layer container) carry an ordered list of Float
+    # boundaries, not interval objects: drawSpans paints the span between consecutive
+    # entries. `scale` normalises the list to bar fractions: is7/e stores 0..1 already,
+    # is7/c stores 0..10000 (#122, #124).
     .field private boundary:Z
+    .field private scale:F
+    # is7/c keeps its band height on its three layer drawables (is7/b->a), not on the
+    # container: `thickHost` is that layer, and the thin field is read from it.
+    .field private thickHost:Ljava/lang/Object;
     # Diagnostics for the colour mapping; flip to 0x1 for a gate build, 0x0 to ship quiet.
 .field private static DEBUG:Z = false
 
@@ -2824,12 +2830,17 @@ private fun playedSectionsSmali(): String = """
     # fallback. Runs from the constructor and from setSource, so a reused wrapper tracks a
     # source class change too instead of keeping a stale binding.
     .method private bind(Landroid/graphics/drawable/Drawable;)V
-        .registers 5
+        .registers 8
 
         const/4 v0, 0x0
         iput-boolean v0, p0, $PLAYED_SECTIONS_CLASS;->broken:Z
         iput-boolean v0, p0, $PLAYED_SECTIONS_CLASS;->flat:Z
         iput-boolean v0, p0, $PLAYED_SECTIONS_CLASS;->boundary:Z
+        iput-object v0, p0, $PLAYED_SECTIONS_CLASS;->thickHost:Ljava/lang/Object;
+        # Scale defaults to 1 (already-normalised boundaries, is7/e); is7/c replaces it.
+        const/high16 v0, 0x3f800000
+        iput v0, p0, $PLAYED_SECTIONS_CLASS;->scale:F
+        const/4 v0, 0x0
         instance-of v0, p1, Lis7/b;
         iput-boolean v0, p0, $PLAYED_SECTIONS_CLASS;->round:Z
         # A null source (the app has not set a drawable yet) has no fields to reflect.
@@ -2837,7 +2848,22 @@ private fun playedSectionsSmali(): String = """
         invoke-virtual {p1}, Ljava/lang/Object;->getClass()Ljava/lang/Class;
         move-result-object v1
         :try_start
-        if-eqz v0, :rect
+        # One branch per drawable family: the field layout differs per family, so a shared
+        # "classic" map is wrong for most of them (#124 CCE on is7/c).
+        #   is7/b  round interval layer, List<Pair>              -> d/a/b/e/f
+        #   yr7/b  rect interval layer,  List<yr7/a>             -> b/a
+        #   is7/c  page layer container, List<Float> 0..10000    -> c (+ layer height)
+        #   is7/e  redesign line,        List<Float> 0..1       -> q/g
+        # Anything else falls through to the is7/b map and degrades to flat if absent.
+        if-eqz v0, :objects
+        instance-of v0, p1, Lis7/c;
+        if-eqz v0, :scaled_spans
+        instance-of v0, p1, Lis7/e;
+        if-eqz v0, :spans
+        instance-of v0, p1, Lyr7/b;
+        if-eqz v0, :rect_objects
+
+        :objects
         const-string v2, "d"
         invoke-static {v1, v2}, $PLAYED_SECTIONS_CLASS;->field(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;
         move-result-object v2
@@ -2858,26 +2884,20 @@ private fun playedSectionsSmali(): String = """
         invoke-static {v1, v2}, $PLAYED_SECTIONS_CLASS;->field(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;
         move-result-object v2
         iput-object v2, p0, $PLAYED_SECTIONS_CLASS;->factor:Ljava/lang/reflect/Field;
-        const-class v1, Lkotlin/Pair;
-        const-string v2, "first"
-        invoke-static {v1, v2}, $PLAYED_SECTIONS_CLASS;->field(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;
+        const-class v2, Lkotlin/Pair;
+        const-string v3, "first"
+        invoke-static {v2, v3}, $PLAYED_SECTIONS_CLASS;->field(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;
         move-result-object v2
         iput-object v2, p0, $PLAYED_SECTIONS_CLASS;->start:Ljava/lang/reflect/Field;
-        const-string v2, "second"
-        invoke-static {v1, v2}, $PLAYED_SECTIONS_CLASS;->field(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;
+        const-class v2, Lkotlin/Pair;
+        const-string v3, "second"
+        invoke-static {v2, v3}, $PLAYED_SECTIONS_CLASS;->field(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;
         move-result-object v2
         iput-object v2, p0, $PLAYED_SECTIONS_CLASS;->end:Ljava/lang/reflect/Field;
-        return-void
+        goto :ok
 
-        :rect
-        # The redesign line drawable (is7/e, IntervalProgressDrawable) has no interval
-        # objects: its `b` is an I colour and the boundaries live in the Float lists
-        # `p`/`q` (baksmali 2.0: is7/e.smali fields b:I, g:F, p/q:ArrayList, draw() reads
-        # consecutive pairs; seek/c.H3 seeds q with 0, the sorted episode boundaries and 1).
-        # A single hard-coded field name is therefore wrong for this family.
-        instance-of v0, p1, Lis7/e;
-        # if-nez: a nonzero (is7/e) takes :bound; a zero falls through to the object binds.
-        if-nez v0, :bound
+        :rect_objects
+        # yr7/b carries the quantised rects itself: `b` is List<yr7/a>, `a` the band height.
         const-string v2, "b"
         invoke-static {v1, v2}, $PLAYED_SECTIONS_CLASS;->field(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;
         move-result-object v2
@@ -2886,20 +2906,60 @@ private fun playedSectionsSmali(): String = """
         invoke-static {v1, v2}, $PLAYED_SECTIONS_CLASS;->field(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;
         move-result-object v2
         iput-object v2, p0, $PLAYED_SECTIONS_CLASS;->thin:Ljava/lang/reflect/Field;
-        const-class v1, Lyr7/a;
-        const-string v2, "a"
-        invoke-static {v1, v2}, $PLAYED_SECTIONS_CLASS;->field(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;
+        const-class v2, Lyr7/a;
+        const-string v3, "a"
+        invoke-static {v2, v3}, $PLAYED_SECTIONS_CLASS;->field(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;
         move-result-object v2
         iput-object v2, p0, $PLAYED_SECTIONS_CLASS;->start:Ljava/lang/reflect/Field;
-        const-string v2, "b"
-        invoke-static {v1, v2}, $PLAYED_SECTIONS_CLASS;->field(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;
+        const-class v2, Lyr7/a;
+        const-string v3, "b"
+        invoke-static {v2, v3}, $PLAYED_SECTIONS_CLASS;->field(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;
         move-result-object v2
         iput-object v2, p0, $PLAYED_SECTIONS_CLASS;->end:Ljava/lang/reflect/Field;
-        return-void
+        goto :ok
 
-        :bound
-        # `q` is the app's full boundary list (p is the played-prefix clip), `g` the line
-        # thickness the flat path already reads. Items are Floats -> drawSpans.
+        :scaled_spans
+        # is7/c (IntervalLayersDrawable) is the page shell's whole container: its `c` is the
+        # ordered Float boundary list in 0..10000 (`seek/a.t` divides by the duration and
+        # floors to that scale), and the band height lives on its layers (is7/b->a), not on
+        # the container.
+        const-string v2, "c"
+        invoke-static {v1, v2}, $PLAYED_SECTIONS_CLASS;->field(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;
+        move-result-object v2
+        iput-object v2, p0, $PLAYED_SECTIONS_CLASS;->list:Ljava/lang/reflect/Field;
+        const-string v2, "e"
+        invoke-static {v1, v2}, $PLAYED_SECTIONS_CLASS;->field(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;
+        move-result-object v2
+        invoke-virtual {v2, p1}, Ljava/lang/reflect/Field;->get(Ljava/lang/Object;)Ljava/lang/Object;
+        move-result-object v4
+        check-cast v4, Ljava/util/List;
+        invoke-interface {v4}, Ljava/util/List;->isEmpty()Z
+        move-result v5
+        if-eqz v5, :inset_thin
+        const/4 v5, 0x0
+        invoke-interface {v4, v5}, Ljava/util/List;->get(I)Ljava/lang/Object;
+        move-result-object v5
+        iput-object v5, p0, $PLAYED_SECTIONS_CLASS;->thickHost:Ljava/lang/Object;
+        const-class v2, Lis7/b;
+        const-string v3, "a"
+        goto :thin
+        :inset_thin
+        # No layer to take the height from: the container's own inset (`a`, an I) widens
+        # through Field.getFloat, so the bands still get a sane height.
+        move-object v2, v1
+        const-string v3, "a"
+        :thin
+        invoke-static {v2, v3}, $PLAYED_SECTIONS_CLASS;->field(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;
+        move-result-object v2
+        iput-object v2, p0, $PLAYED_SECTIONS_CLASS;->thin:Ljava/lang/reflect/Field;
+        const/16 v2, 0x2710
+        int-to-float v2, v2
+        iput v2, p0, $PLAYED_SECTIONS_CLASS;->scale:F
+        goto :spanned
+
+        :spans
+        # `q` is is7/e's full boundary list, already normalised to 0..1 (p is the played
+        # prefix), `g` the line thickness. Items are Floats -> drawSpans.
         const-string v2, "q"
         invoke-static {v1, v2}, $PLAYED_SECTIONS_CLASS;->field(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;
         move-result-object v2
@@ -2908,8 +2968,11 @@ private fun playedSectionsSmali(): String = """
         invoke-static {v1, v2}, $PLAYED_SECTIONS_CLASS;->field(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/reflect/Field;
         move-result-object v2
         iput-object v2, p0, $PLAYED_SECTIONS_CLASS;->thin:Ljava/lang/reflect/Field;
+
+        :spanned
         const/4 v0, 0x1
         iput-boolean v0, p0, $PLAYED_SECTIONS_CLASS;->boundary:Z
+        :ok
         :try_end
         return-void
 
@@ -3158,7 +3221,17 @@ private fun playedSectionsSmali(): String = """
         :bg_done
         iget-object v0, p0, $PLAYED_SECTIONS_CLASS;->thin:Ljava/lang/reflect/Field;
         move-object v11, v0
-        invoke-virtual {v11, v3}, Ljava/lang/reflect/Field;->getFloat(Ljava/lang/Object;)F
+        # A container family (is7/c) keeps its height on a layer, not on the bound source:
+        # the thin field is then read from that layer instead (#124).
+        iget-object v12, p0, $PLAYED_SECTIONS_CLASS;->thickHost:Ljava/lang/Object;
+        if-nez v12, :thin_source
+        goto :thin_read
+
+        :thin_source
+        move-object v12, v3
+
+        :thin_read
+        invoke-virtual {v11, v12}, Ljava/lang/reflect/Field;->getFloat(Ljava/lang/Object;)F
         move-result v1
         iput v1, p0, $PLAYED_SECTIONS_CLASS;->thick:F
         iget-boolean v11, p0, $PLAYED_SECTIONS_CLASS;->round:Z
@@ -3168,13 +3241,13 @@ private fun playedSectionsSmali(): String = """
 
         :rect
         iget-boolean v11, p0, $PLAYED_SECTIONS_CLASS;->boundary:Z
-        # if-nez: a nonzero (boundary source) routes to drawSpans.
-        if-nez v11, :spans
-        invoke-direct {p0}, $PLAYED_SECTIONS_CLASS;->drawRects()V
+        # if-nez: a zero (object family) routes to drawRects, a nonzero one to drawSpans.
+        if-nez v11, :rects
+        invoke-direct {p0}, $PLAYED_SECTIONS_CLASS;->drawSpans()V
         return-void
 
-        :spans
-        invoke-direct {p0}, $PLAYED_SECTIONS_CLASS;->drawSpans()V
+        :rects
+        invoke-direct {p0}, $PLAYED_SECTIONS_CLASS;->drawRects()V
         return-void
 
         :source
@@ -3412,7 +3485,11 @@ private fun playedSectionsSmali(): String = """
         invoke-virtual {v3}, Ljava/lang/Number;->floatValue()F
         move-result v7
         iput v7, v15, $PLAYED_SECTIONS_CLASS;->fractionEnd:F
-        # Fractions to pixels: the list is ordered by the app already.
+        # Fractions to pixels: the list is ordered by the app already, so only the
+        # family's own scale (is7/c: 0..10000, is7/e: 0..1) has to be divided out.
+        iget v14, v15, $PLAYED_SECTIONS_CLASS;->scale:F
+        div-float v5, v5, v14
+        div-float v7, v7, v14
         iget v13, v15, $PLAYED_SECTIONS_CLASS;->width:I
         int-to-float v13, v13
         mul-float v5, v5, v13
