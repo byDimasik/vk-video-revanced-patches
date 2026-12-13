@@ -841,18 +841,23 @@ class E2eStructuralInvariantsTest {
     fun `a reused bar wrapper drops the previous video's bands`() {
         val attach = method(SEEK_SECTIONS_CLASS, ".method private static attach", "attach()")
         val live = attach.indexOf(smali("$SKIP_ENGINE_CLASS;->active()$SKIP_STATE_CLASS;"))
-        val cmp = attach.indexOf(smali("$PLAYED_SECTIONS_CLASS;->stamp:Ljava/lang/Object;"))
+        val videoRead = attach.indexOf(smali("$SKIP_STATE_CLASS;->video:Lcom/vk/dto/common/VideoFile;"))
+        val stampRead = attach.indexOf(smali("$PLAYED_SECTIONS_CLASS;->stamp:Ljava/lang/Object;"))
         val clear = attach.indexOf(smali("$PLAYED_SECTIONS_CLASS;->clearCache()V"))
-        assertTrue(live in 0 until cmp, "attach reuses a cached wrapper without reading the live state")
-        assertTrue(cmp in 0 until clear, "the cached wrapper is reused without the video identity check")
-        // Destination, not mnemonic: the same identity must skip the drop, a different one
-        // must fall through into it.
-        val branch = Regex("""if-\w+ v\d+, v\d+, :(\w+)""").find(attach.substring(cmp))!!
-        val label = branch.groupValues[1]
+        assertTrue(live in 0 until videoRead, "attach reuses a cached wrapper without reading the live state")
+        assertTrue(videoRead in 0 until stampRead, "the cached wrapper is reused without the video identity check")
+        assertTrue(stampRead in 0 until clear, "the identity check does not precede the drop")
+        // Compare the two registers the reads filled, so the operand roles are pinned.
+        val videoReg = Regex("""iget-object (v\d+), v\d+, \S*SkipEngine.+;->video:Lcom/vk/dto/common/VideoFile;""").find(attach)!!.groupValues[1]
+        val stampReg = Regex("""iget-object (v\d+), v\d+, \S*PlayedSections;->stamp:""").find(attach)!!.groupValues[1]
+        val branch = Regex("""if-(\w+) $videoReg, $stampReg, :(\w+)""").find(attach, stampRead)!!
+        // Equality is the SAME video, which must skip the drop: anything but if-eq keeps nothing.
+        assertEquals("eq", branch.groupValues[1], "the same-video case does not reach the keep label")
+        val fallThrough = attach.substring(branch.range.last, clear)
+        assertTrue(!fallThrough.contains(smali("$PLAYED_SECTIONS_CLASS;->clearCache()V")), "the drop sits in the branch path, not on the fall-through")
+        val label = branch.groupValues[2]
         val keep = Regex("(?m)^\\s*:$label\\s*$").find(attach, branch.range.last)!!.range.first
-        assertTrue(clear < keep, "the different-video path does not reach the cache drop before :$label")
-        val fallThrough = attach.substring(branch.range.last, keep)
-        assertTrue(fallThrough.contains(smali("$PLAYED_SECTIONS_CLASS;->clearCache()V")), "a changed identity skips the drop")
+        assertTrue(clear in branch.range.last..keep, "the changed-identity path does not reach the drop before :$label")
     }
 
     @Test
