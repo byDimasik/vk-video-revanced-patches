@@ -42,7 +42,7 @@ Lapp/revanced/extension/sponsorskip/SkipEngine;#attachedTo(Lp73/a;)Z	if-eqz,if-e
 Lapp/revanced/extension/sponsorskip/SkipEngine;#clear(Lp73/a;)V	if-eqz,if-eqz,if-ne
 Lapp/revanced/extension/sponsorskip/SkipEngine;#current(Lapp/revanced/extension/sponsorskip/SkipEngine$State;)Z	if-eqz,if-eqz,if-ne
 Lapp/revanced/extension/sponsorskip/SkipEngine;#dbgState(Lapp/revanced/extension/sponsorskip/SkipEngine$State;)V	if-eqz,if-eqz,if-eqz,if-eqz
-Lapp/revanced/extension/sponsorskip/SkipEngine;#evaluate(Lapp/revanced/extension/sponsorskip/SkipEngine$State;)I	if-eqz,if-eqz,if-eqz,if-eqz,if-eqz,if-ltz,if-lt,if-nez,if-ge,if-nez,if-ltz,if-lez,if-ltz,if-ltz,if-eqz,if-eq,if-ltz,if-eqz,if-eqz
+Lapp/revanced/extension/sponsorskip/SkipEngine;#evaluate(Lapp/revanced/extension/sponsorskip/SkipEngine$State;)I	if-eqz,if-eqz,if-eqz,if-eqz,if-eqz,if-eqz,if-ltz,if-lt,if-nez,if-ge,if-nez,if-ltz,if-lez,if-ltz,if-ltz,if-eqz,if-eq,if-ltz,if-eqz,if-eqz
 Lapp/revanced/extension/sponsorskip/SkipEngine;#findBar(Landroid/view/View;I)Landroid/widget/ProgressBar;	if-eqz,if-nez,if-lez,if-eqz,if-ge,if-eqz
 Lapp/revanced/extension/sponsorskip/SkipEngine;#onMain()Z	if-eq
 Lapp/revanced/extension/sponsorskip/SkipEngine;#onRelease(Lp73/a;)V	if-nez

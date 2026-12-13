@@ -147,6 +147,28 @@ class OwnershipTest {
     }
 
     @Test
+    fun `a superseded tick retires the state through stale, not a bare stop`() {
+        val engine = sponsorSkipSources()[SKIP_ENGINE_CLASS]!!
+        val tick = engine.substringAfter(".method public static tick").substringBefore(".end method")
+        val gate = tick.indexOf("->current(")
+        val retired = tick.indexOf("->stale(")
+        assertTrue(retired > gate, "a superseded state is retired by a bare stop, so onSeek can resurrect it")
+        // stale() drops the MAP entry; stop() alone does not.
+        assertTrue(tick.indexOf("->stop(") > retired || !tick.substring(gate).contains("->stop("), "stale() must be the retire path")
+    }
+
+    @Test
+    fun `evaluate hides a superseded state before it can render`() {
+        val engine = sponsorSkipSources()[SKIP_ENGINE_CLASS]!!
+        val evaluate = engine.substringAfter(".method private static evaluate").substringBefore(".end method")
+        val own = evaluate.indexOf("->owns(")
+        assertTrue(own > 0, "evaluate renders without the live gate")
+        val reg = Regex("""move-result (v\d+)""").find(evaluate.substring(own))!!.groupValues[1]
+        assertTrue(Regex("""if-eqz $reg, :hidden""").containsMatchIn(evaluate.substring(own)), "a non-owner still renders")
+        assertTrue(evaluate.indexOf("->getPosition(") > own, "the gate runs after the position is read")
+    }
+
+    @Test
     fun `show lifts the chip above elevated siblings and re-orders it last`() {
         val button = sponsorSkipSources()[SKIP_BUTTON_CLASS]!!
         val show = button.substringAfter(".method public static show").substringBefore(".end method")

@@ -227,7 +227,7 @@ class E2eStructuralInvariantsTest {
         val after = tick.substring(probe)
         assertTrue(Regex("""if-eqz v\d+, :\w+""").containsMatchIn(after), "a superseded state does not branch away")
         assertTrue(after.contains("->hide("), "a superseded state does not hide its chip")
-        assertTrue(after.contains("->stop("), "a superseded state keeps ticking")
+        assertTrue(after.contains("->stale("), "a superseded state is retired")
         assertTrue(tick.indexOf("->evaluate(") > tick.indexOf("->current("), "evaluate runs before the live gate")
     }
 

@@ -140,6 +140,41 @@ class StaleSurfaceTest {
         assertEquals(null, world.chip(plain, 35_000), "the chapter-less state still renders")
     }
 
+    // The exact device failure of the last round: arming used to be 1 of 3, only the first
+    // open. A live resolve has no ordering left to lose, so every reopen must arm.
+    @Test
+    fun `arming after a recycle is 3 of 3`() {
+        val world = StaleSurface.World()
+        val segs = listOf(StaleSurface.Segment(0, 88_000), StaleSurface.Segment(88_000, 120_000))
+        val first = StaleSurface.State("video-a", segs)
+        world.build(first, surface)
+        assertEquals(0, world.chip(first, 2_000)?.startMs, "the first open never arms")
+
+        repeat(3) { round ->
+            // Recycle to the chapter-less stream, then reopen the chaptered video at 50 s.
+            val plain = StaleSurface.State("video-b", emptyList())
+            world.build(plain, surface)
+            assertEquals(null, world.chip(plain, 50_000), "the chapter-less state renders")
+
+            val reopened = StaleSurface.State("video-a", segs)
+            world.build(reopened, surface)
+            // The stale attach of the old state lands after the hand-off (the old race).
+            world.attach(plain, surface)
+
+            assertEquals(0, world.chip(reopened, 50_000)?.startMs, "reopen ${round + 1} did not arm")
+            assertEquals(null, world.chip(plain, 50_000), "the stale state renders over the reopen")
+        }
+    }
+
+    @Test
+    fun `the chip re-arms mid-segment when the position moves back inside`() {
+        val world = StaleSurface.World()
+        val state = StaleSurface.State("video-a", listOf(StaleSurface.Segment(10_000, 20_000)))
+        world.build(state, surface)
+        assertEquals(null, world.chip(state, 25_000), "past the segment renders")
+        assertEquals(10_000, world.chip(state, 12_000)?.startMs, "stepping back inside does not re-arm")
+    }
+
     // ---- the band cache of a recycled bar ------------------------------------
 
     private class Wrapper {
@@ -188,7 +223,7 @@ class StaleSurfaceTest {
         val live = tick.indexOf("->current(")
         assertTrue(live > 0, "tick does not resolve the live state")
         assertTrue(tick.substring(live).contains("->hide("), "a superseded state does not hide")
-        assertTrue(tick.substring(live).contains("->stop("), "a superseded state keeps ticking")
+        assertTrue(tick.substring(live).contains("->stale("), "a superseded state is retired")
     }
 
     @Test

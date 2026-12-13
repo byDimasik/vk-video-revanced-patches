@@ -1966,7 +1966,9 @@ private fun skipEngineSmali(): String = """
         move-result v2
         if-nez v2, :owned
         invoke-static {v14}, $SKIP_BUTTON_CLASS;->hide($SKIP_STATE_CLASS;)V
-        invoke-static {v14}, $SKIP_ENGINE_CLASS;->stop($SKIP_STATE_CLASS;)V
+        # stale(), not stop(): it also drops the MAP entry, so a superseded state cannot be
+        # resurrected by a later onSeek walk over the map.
+        invoke-static {v14, v0}, $SKIP_ENGINE_CLASS;->stale($SKIP_STATE_CLASS;Lp73/a;)V
         return-void
 
         :owned
@@ -2294,6 +2296,11 @@ private fun skipEngineSmali(): String = """
         if-eqz p0, :hidden
         iget-object v0, p0, $SKIP_STATE_CLASS->controller:Lp73/a;
         if-eqz v0, :hidden
+        # onSeek walks every state in the map, superseded ones included: only the active
+        # state of this controller over an attached view may render (live, no ownership).
+        invoke-static {p0}, $SKIP_BUTTON_CLASS;->owns($SKIP_STATE_CLASS;)Z
+        move-result v3
+        if-eqz v3, :hidden
         # Off the page nothing may be armed: a feed card or the minimized chip neither
         # shows nor auto-skips (#97).
         invoke-static {p0}, $SKIP_BUTTON_CLASS;->onPage($SKIP_STATE_CLASS;)Z
