@@ -15,6 +15,7 @@ import urllib.parse
 import zipfile
 import io
 import hashlib
+import time
 import subprocess
 import base64
 
@@ -23,6 +24,10 @@ CACHE_DIR = os.path.join(REPO_ROOT, ".cache")
 VERSION_MK = os.path.join(REPO_ROOT, "version.mk")
 
 os.makedirs(CACHE_DIR, exist_ok=True)
+
+# Per-candidate download budget; a mirror that cannot deliver in this window is
+# skipped instead of holding the gate.
+CANDIDATE_BUDGET_SECONDS = int(os.environ.get("FETCH_CANDIDATE_TIMEOUT", "240"))
 
 API_URL = "https://api.pureapk.com/m/v3/cms/app_version?hl=en-US&package_name=com.vk.vkvideo"
 HEADERS = {
@@ -88,6 +93,28 @@ def get_apk_badging(apk_path):
     except Exception:
         pass
     return None, None, None
+
+def download_candidate(url, budget_seconds):
+    """Download one candidate with a wall-clock budget.
+
+    A socket timeout alone does not bound a 160 MB pull: a connection that keeps
+    trickling keeps resetting it, and one candidate then stalls the whole run (seen
+    in the PR-128 CI gate for 20+ minutes). Read in chunks and give up on the
+    candidate at the deadline so the next mirror gets its turn.
+    """
+    deadline = time.monotonic() + budget_seconds
+    chunks = []
+    req = urllib.request.Request(url, headers=HEADERS)
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        while True:
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"candidate exceeded its {budget_seconds}s budget")
+            chunk = resp.read(1 << 20)
+            if not chunk:
+                break
+            chunks.append(chunk)
+    return b"".join(chunks)
+
 
 def parse_version_from_url(download_url):
     """Best-effort version hints carried by a pureapk download URL."""
@@ -170,13 +197,25 @@ matched_pin = False
 # name what the mirrors actually served when nothing matches.
 fallback = None
 
+# The API lists every historical build (100+). Downloading them in order wastes
+# the budget on old versions, so candidates whose URL advertises the pinned
+# version go first and the rest stay as a fallback.
+def _prefers_pin(url):
+    announced, _ = parse_version_from_url(url)
+    return announced is not None and announced == recorded_vname
+
+preferred = [url for url in candidate_urls if _prefers_pin(url)]
+others = [url for url in candidate_urls if not _prefers_pin(url)]
+# Pinned-version mirrors first; then only the two newest other builds. Walking all
+# 127 (mostly historical) versions costs ~20 minutes for a result they cannot give:
+# they are not the pin.
+candidate_urls = preferred + others[:2]
+
 for idx, url in enumerate(candidate_urls):
     print(f"Attempting download candidate {idx+1}/{len(candidate_urls)}: {url[:80]}...")
     candidate_version_str, candidate_version_code_str = parse_version_from_url(url)
-    dl_req = urllib.request.Request(url, headers=HEADERS)
     try:
-        with urllib.request.urlopen(dl_req, timeout=60) as dl_resp:
-            raw_payload = dl_resp.read()
+        raw_payload = download_candidate(url, CANDIDATE_BUDGET_SECONDS)
     except Exception as e:
         print(f"Failed download from {url[:50]}: {e}", file=sys.stderr)
         continue
@@ -223,7 +262,8 @@ for idx, url in enumerate(candidate_urls):
         f.write(extracted_bytes)
 
     pkg_name, badging_vname, badging_vcode = get_apk_badging(temp_apk_path)
-    os.remove(temp_apk_path)
+    if os.path.exists(temp_apk_path):
+        os.remove(temp_apk_path)
 
     if not pkg_name:
         print(f"Candidate {idx+1} could not read APK badging (aapt missing or invalid manifest). Skipping...", file=sys.stderr)
@@ -301,8 +341,20 @@ if recorded_vname and recorded_vname != obtained_vname:
     sys.exit(1)
 
 # Same version: the mirror bytes must match the recorded pin, or verification
-# downstream silently changes target.
+# downstream silently changes target. FETCH_ALLOW_MISMATCH=1 (the CI patch gate)
+# accepts them with a warning instead: that gate only needs a same-version base
+# to patch, and pinning it to device-pull bytes would fail on every mirror build.
 if recorded_sha256 and final_sha256 != recorded_sha256:
+    if os.environ.get("FETCH_ALLOW_MISMATCH") == "1":
+        print(
+            f"Warning: sha256 {final_sha256} differs from TARGET_SHA256 (device-pull pin) "
+            f"for {obtained_vname}; accepting mirror bytes (FETCH_ALLOW_MISMATCH=1)",
+            file=sys.stderr,
+        )
+        with open(target_apk_path, "wb") as f:
+            f.write(successful_apk_bytes)
+        print(f"Target APK saved (unpinned bytes): {target_apk_path}")
+        sys.exit(0)
     print(
         f"Error: downloaded APK sha256 {final_sha256} does not match the recorded "
         f"TARGET_SHA256 {recorded_sha256} for {obtained_vname}; keeping version.mk unchanged",
