@@ -81,8 +81,11 @@ class RealApkSettingsEntryTest {
         val entry = context.classDefs.first { it.type == ADS_SETTINGS_CLASS }
             .methods.first { it.name == "addMenuEntry" }
             .implementation!!.instructions.toList()
-        val itemCtor = entry.mapNotNull { (it as? ReferenceInstruction)?.reference as? MethodReference }
-            .first { it.name == "<init>" && it.parameterTypes.size == 4 }
+        val itemCtorIndex = entry.indexOfFirst {
+            ((it as? ReferenceInstruction)?.reference as? MethodReference)
+                ?.let { ref -> ref.name == "<init>" && ref.parameterTypes.size == 4 } == true
+        }
+        val itemCtor = (entry[itemCtorIndex] as ReferenceInstruction).reference as MethodReference
         assertEquals(
             BaselinePins.menuEntryCtor(baseline),
             itemCtor.parameterTypes.map { it.toString() },
@@ -92,5 +95,24 @@ class RealApkSettingsEntryTest {
                 .methods.any { it.name == "<init>" && it.parameterTypes.toList() == itemCtor.parameterTypes.toList() },
             "the expected ctor must exist on the item class",
         )
+
+        // Descriptor alone is not enough: the operands must sit in the slots the
+        // constructor declares, or ART rejects the class (VerifyError). The title
+        // literal has to feed the String parameter — whichever index that is.
+        val titleRegister = entry.indexOfFirst { instruction ->
+            instruction.opcode == Opcode.CONST_STRING &&
+                (instruction as com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction)
+                    .reference.toString() == "ReVanced"
+        }
+        assertTrue(titleRegister >= 0, "the injected row lost its title literal")
+        val titleSlot = titleRegister.let {
+            (entry[it] as com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction).registerA
+        }
+        val invoke = entry[itemCtorIndex] as FiveRegisterInstruction
+        // registerC is the receiver; parameter i is operand i+1.
+        val operands = listOf(invoke.registerC, invoke.registerD, invoke.registerE, invoke.registerF, invoke.registerG)
+        val stringIndex = itemCtor.parameterTypes.indexOf("Ljava/lang/String;")
+        assertTrue(stringIndex >= 0, "the title ctor must take a String")
+        assertEquals(titleSlot, operands[stringIndex + 1], "the title literal must feed the String parameter")
     }
 }

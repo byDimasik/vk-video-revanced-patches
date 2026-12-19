@@ -1,0 +1,14 @@
+# Slot pins for template types that no name/shape rule can place (#114 Phase 3).
+#
+# `<2.0 descriptor>` <TAB> `<descriptor in the older supported base>`. A pin is
+# consulted only when the left side is absent from the APK being patched, so the
+# primary base keeps following the template and only the compat base uses the
+# entry. Re-pin on every upgrade that moves these classes, and delete an entry
+# once the older base is dropped.
+#
+# PlayedSections' drawable family (`is7/b|c|e` in 2.0, `np7/b|c|e` in 1.171): the
+# template only names the types (instance-of / const-class), never a member on
+# them, so coverage-by-name is ambiguous across thousands of packages.
+Lis7/b;	Lnp7/b;
+Lis7/c;	Lnp7/c;
+Lis7/e;	Lnp7/e;

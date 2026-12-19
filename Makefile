@@ -61,8 +61,8 @@ APK_OUT ?= $(CURDIR)/out/patched.apk
 
 patch:
 	./gradlew rvp
-	@mkdir -p $(dir $(APK_OUT))
-	./scripts/run-cli-strict.sh -p $(BUNDLE) -b -o $(APK_OUT) $(BASE)
+	@mkdir -p "$(dir $(APK_OUT))"
+	./scripts/run-cli-strict.sh -p "$(BUNDLE)" -b -o "$(APK_OUT)" "$(BASE)"
 
 rvp:
 	./gradlew rvp

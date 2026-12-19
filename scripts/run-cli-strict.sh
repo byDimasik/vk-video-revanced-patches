@@ -40,11 +40,18 @@ done
 
 log "jar=$CLI_JAR log=$CLI_LOG"
 java -Xmx4g -jar "$CLI_JAR" patch "$@" 2>&1 | tee "$CLI_LOG"
-status=${PIPESTATUS[0]}
+java_status=${PIPESTATUS[0]}
+tee_status=${PIPESTATUS[1]:-0}
 
-if [[ "$status" -ne 0 ]]; then
-    die "CLI exited $status (log: $CLI_LOG)"
+if [[ "$java_status" -ne 0 ]]; then
+    die "CLI exited $java_status (log: $CLI_LOG)"
 fi
+# A log we could not write is a log we cannot scan: the SEVERE check would read
+# an empty/partial file and pass.
+if [[ "$tee_status" -ne 0 ]]; then
+    die "could not write the CLI log to $CLI_LOG (tee exited $tee_status)"
+fi
+[[ -s "$CLI_LOG" ]] || die "CLI log $CLI_LOG is empty; nothing to scan for SEVERE"
 
 if [[ ! -s "$OUT_APK" ]]; then
     die "CLI exited 0 but wrote no output APK at $OUT_APK (log: $CLI_LOG)"
@@ -52,7 +59,12 @@ fi
 
 # `SEVERE: …` is how a failed patch/fingerprint surfaces. Match the line start so
 # a patch name containing the word cannot trip it.
-severe="$(grep -nE '(^|[[:space:]])SEVERE[: ]' "$CLI_LOG" || true)"
+# grep exits 1 for "no match" and 2 for "could not read" — only 1 means clean.
+severe="$(grep -nE '(^|[[:space:]])SEVERE[: ]' "$CLI_LOG")"
+grep_status=$?
+if [[ "$grep_status" -gt 1 ]]; then
+    die "could not scan the CLI log $CLI_LOG (grep exited $grep_status)"
+fi
 if [[ -n "$severe" ]]; then
     printf '[cli] SEVERE lines:\n%s\n' "$severe" >&2
     die "the CLI reported $(printf '%s\n' "$severe" | wc -l) SEVERE line(s) (log: $CLI_LOG)"

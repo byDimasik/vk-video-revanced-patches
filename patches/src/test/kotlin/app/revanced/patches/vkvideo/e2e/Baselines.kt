@@ -177,14 +177,16 @@ public object BaselinePins {
     }
 
     /**
-     * Profile-menu entry constructor. 2.0 passes the title resource id and gains a
-     * `String`-title overload (used for the literal "ReVanced" title); 1.171's form
-     * takes the id and a `String` title directly.
+     * Profile-menu entry constructor the injected row must call. Both bases' own call
+     * site uses the int-title `(I, I, Function1, Z)` form (a string-resource id we do
+     * not ship) and both declare a `(I, String, Function1, Z)` overload, which is what
+     * the template targets with the literal title. Only the title parameter moves,
+     * so each version pins where its String sits.
      */
     fun menuEntryCtor(baseline: Baseline): List<String> = if (baseline.isPrimary) {
         listOf("Ljava/lang/String;", "I", "Z", "Lkotlin/jvm/functions/Function1;")
     } else {
-        listOf("I", "I", "Lkotlin/jvm/functions/Function1;", "Z")
+        listOf("I", "Ljava/lang/String;", "Lkotlin/jvm/functions/Function1;", "Z")
     }
 
     /** `VideoFile` user-id getter; `P0` is the int canary in both, the getter moves. */

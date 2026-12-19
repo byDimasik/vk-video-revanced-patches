@@ -4,6 +4,7 @@ import app.revanced.patcher.extensions.addInstruction
 import app.revanced.patcher.patch.bytecodePatch
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.builder.BuilderInstruction
+import com.android.tools.smali.dexlib2.iface.ClassDef
 import com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.NarrowLiteralInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
@@ -22,7 +23,7 @@ val revancedSettingsPatch = bytecodePatch(
 
     apply {
         val menuMethod = profileMenuItemsFingerprint.method
-        val types = resolveTypes(menuMethod.implementation!!.instructions)
+        val types = resolveTypes(menuMethod.implementation!!.instructions, classDefs.toList())
 
         // Chrome, opener and listener-method names are resolved from the app's own
         // code, never hardcoded (obfuscated names differ between versions).
@@ -55,7 +56,7 @@ val revancedSettingsPatch = bytecodePatch(
     }
 }
 
-internal fun resolveTypes(instructions: List<BuilderInstruction>): SettingsMenuTypes {
+internal fun resolveTypes(instructions: List<BuilderInstruction>, classDefs: List<ClassDef>): SettingsMenuTypes {
     val playerSettingsIndex = instructions.indexOfFirst { instruction ->
         val reference = (instruction as? ReferenceInstruction)?.reference
         reference is FieldReference && reference.name == "PLAYER_SETTINGS"
@@ -112,13 +113,29 @@ internal fun resolveTypes(instructions: List<BuilderInstruction>): SettingsMenuT
         wrapperConstructor.registerC,
     ) ?: error("Menu item wrapper class not found")
 
+    // The title-bearing overload to call is a property of the CLASS, not of the call
+    // site: both supported bases call the int-title form (a string-resource id we do
+    // not ship), and the String overload sits at a different position in each
+    // (1.171: `(I, String, Function1, Z)`, 2.0: `(String, I, Z, Function1)`). Emitting
+    // the wrong one leaves the descriptor and the operands in different orders.
+    val declaredCtors: List<List<String>> = classDefs.firstOrNull { def -> def.type == itemClass }
+        ?.methods
+        ?.filter { method -> method.name == "<init>" }
+        ?.map { method -> method.parameterTypes.map { param -> param.toString() } }
+        .orEmpty()
+    val titleCtor = listOf(
+        listOf("I", "Ljava/lang/String;", "Lkotlin/jvm/functions/Function1;", "Z"),
+        listOf("Ljava/lang/String;", "I", "Z", "Lkotlin/jvm/functions/Function1;"),
+    ).firstOrNull { it in declaredCtors }
+        ?: (itemConstructor as ReferenceInstruction).reference
+            .let { (it as MethodReference).parameterTypes.map { param -> param.toString() } }
+
     return SettingsMenuTypes(
         menuItemType = enumType,
         menuItemWrapper = wrapperType,
         menuItemClass = itemClass,
         iconResourceId = icon,
-        itemCtorParams = (itemConstructor as ReferenceInstruction).reference
-            .let { (it as MethodReference).parameterTypes.map { param -> param.toString() } },
+        itemCtorParams = titleCtor,
     )
 }
 

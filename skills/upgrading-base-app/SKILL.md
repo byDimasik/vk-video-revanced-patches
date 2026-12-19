@@ -148,8 +148,13 @@ The baseline must be repeated after any base re-pull — a new sha invalidates i
 9. **Repo updates**:
    - Update `version.mk` (TARGET_VERSION / TARGET_VERSION_CODE / TARGET_SHA256 of the new base
      APK) — CI and `scripts/fetch-apk.sh` read it; a stale value makes verification fail.
-   - e2e tests resolve `.cache/vkvideo-*.apk` by newest-mtime — just add the new base snapshot
-     to `.cache/`.
+   - **Register the new baseline** in `patches/src/test/resources/e2e/baselines.tsv`: add the
+     version with the new APK's sha256, mark it `primary` and demote the old primary to
+     `compat` (keep at most one compat entry; drop the one before it). Add its version-specific
+     pins (resource ids, ctor shape, drawable family, getter/surface field) to `BaselinePins`
+     and run `VKVIDEO_E2E=1 make test-e2e` against **both** baselines before the PR — a test
+     suite that only ever sees the old bytes proves nothing about the new base.
+     The APK files themselves stay untracked in `.cache/`; the table is what is reviewed.
    - Update any version-pinned docs; fingerprints with comment notes about old versions stay as
      history.
    - Bump nothing else: patch compat is package-level, not version-level.

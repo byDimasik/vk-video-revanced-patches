@@ -42,7 +42,12 @@ internal data class SettingsMenuTypes(
     val menuItemWrapper: String,
     val menuItemClass: String,
     val iconResourceId: Int,
-    /** Parameter list of the item constructor as the app itself calls it. */
+    /**
+     * Title-carrying constructor to call, as declared on the item class:
+     * `(I, String, Function1, Z)` or `(String, I, Z, Function1)`. Both carry the
+     * literal title; the int-title form the app's own call site uses needs a
+     * string-resource id we do not ship.
+     */
     val itemCtorParams: List<String>,
 )
 
@@ -272,10 +277,11 @@ private fun adsSettingsSmali(types: SettingsMenuTypes): String = """
         # `(I, I, Function1, Z)` form whose second argument is a string-resource id we do
         # not ship, but the class still declares the String-title overload, so we call
         # that with the literal and keep the argument order it wants.
-        ${if (types.itemCtorParams == listOf("I", "Ljava/lang/String;", "Lkotlin/jvm/functions/Function1;", "Z")) {
-            "invoke-direct {v1, v2, v3, v4, v5}, ${types.menuItemClass}-><init>(ILjava/lang/String;Lkotlin/jvm/functions/Function1;Z)V"
-        } else {
-            "invoke-direct {v1, v3, v2, v5, v4}, ${types.menuItemClass}-><init>(Ljava/lang/String;IZLkotlin/jvm/functions/Function1;)V"
+        ${when (types.itemCtorParams) {
+            listOf("I", "Ljava/lang/String;", "Lkotlin/jvm/functions/Function1;", "Z") ->
+                "invoke-direct {v1, v2, v3, v4, v5}, ${types.menuItemClass}-><init>(ILjava/lang/String;Lkotlin/jvm/functions/Function1;Z)V"
+            else ->
+                "invoke-direct {v1, v3, v2, v5, v4}, ${types.menuItemClass}-><init>(Ljava/lang/String;IZLkotlin/jvm/functions/Function1;)V"
         }}
 
         new-instance v2, ${types.menuItemWrapper}

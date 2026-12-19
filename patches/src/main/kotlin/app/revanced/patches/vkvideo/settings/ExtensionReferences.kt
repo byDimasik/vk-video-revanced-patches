@@ -44,7 +44,7 @@ private val NON_APP_PREFIXES = listOf(
 private fun elementType(descriptor: String): String = descriptor.dropWhile { it == '[' }
 
 /** An app-owned class the extension borrows from: everything obfuscated, minus framework. */
-private fun isAppOwned(descriptor: String): Boolean {
+internal fun isAppOwned(descriptor: String): Boolean {
     val type = elementType(descriptor)
     return type.startsWith("L") && !NON_APP_PREFIXES.any { type.startsWith(it) }
 }
@@ -122,6 +122,25 @@ private fun candidateOwners(context: BytecodePatchContext, owner: String): List<
 }
 
 /**
+ * Explicit slot pins for template types no rule can place (see the resource for
+ * the contract). Only consulted when the left side is absent from this APK.
+ */
+private object TypePins {
+    val table: Map<String, String> by lazy {
+        val stream = TypePins::class.java.getResourceAsStream("/vkvideo/type-pins.tsv") ?: return@lazy emptyMap()
+        stream.bufferedReader().useLines { lines ->
+            lines.map(String::trim)
+                .filter { it.isNotEmpty() && !it.startsWith("#") }
+                .mapNotNull { line ->
+                    val parts = line.split('\t')
+                    if (parts.size == 2) parts[0] to parts[1] else null
+                }
+                .toMap()
+        }
+    }
+}
+
+/**
  * Whole-class package rescue, the audit-side twin of the remap's step 2.
  *
  * An obfuscated package moves as a unit (`Lis7/…` → `Lnp7/…` in 1.171). Resolving
@@ -129,7 +148,14 @@ private fun candidateOwners(context: BytecodePatchContext, owner: String): List<
  * exists in dozens of packages; the group of simple names the class references
  * together is what identifies the target package.
  */
-private class PackageRescue(private val context: BytecodePatchContext, missingOwners: Set<String>) {
+private class PackageRescue(
+    private val context: BytecodePatchContext,
+    missingOwners: Set<String>,
+    private val memberRefs: List<Reference>,
+) {
+    /** A member the class references on an absent owner, in resolution terms. */
+    class Reference(val owner: String, val name: String, val params: List<String>?, val type: String?)
+
     private val moves: Map<String, String> = run {
         if (missingOwners.isEmpty()) return@run emptyMap()
         val contents = packageContents(context)
@@ -139,17 +165,45 @@ private class PackageRescue(private val context: BytecodePatchContext, missingOw
                 val wanted = missingOwners.filter { packageOf(it) == from }.map { it.substringAfterLast('/') }.toSet()
                 val coverage = contents.entries.maxOfOrNull { (_, names) -> names.count { it in wanted } } ?: return@mapNotNull null
                 if (coverage == 0) return@mapNotNull null
-                val target = contents.entries
+                // Covering packages are cheap (obfuscated letters repeat); the members
+                // the class actually calls on the group are the discriminator. This is
+                // what keeps `is7/e`+`is7/b` from landing on a size-5 package that
+                // merely happens to own classes called b, c and e.
+                val group = memberRefs.filter { packageOf(it.owner) == from }
+                val scored = contents.entries
                     .filter { (_, names) -> names.count { it in wanted } == coverage }
-                    .minByOrNull { (_, names) -> names.size }
-                    ?: return@mapNotNull null
-                from to target.key
+                    .map { (pkg, names) ->
+                        Triple(pkg, exactMembers(pkg, group), packageSubstance(context, pkg, wanted) to names.size)
+                    }
+                    .sortedWith(
+                        compareByDescending<Triple<String, Int, Pair<Int, Int>>> { it.second }
+                            .thenByDescending { it.third.first }
+                            .thenBy { it.third.second },
+                    )
+                val target = scored.firstOrNull() ?: return@mapNotNull null
+                // Equal evidence on every key is not evidence; leave the group alone.
+                if (scored.size > 1 && scored[1].second == target.second && scored[1].third == target.third) {
+                    return@mapNotNull null
+                }
+                from to target.first
             }
             .toMap()
     }
 
+    private fun exactMembers(pkg: String, group: List<Reference>): Int = group.count { ref ->
+        val def = context.classDef(pkg + ref.owner.substringAfterLast('/')) ?: return@count false
+        when {
+            ref.params != null -> def.methods.any { method ->
+                method.name == ref.name && method.parameterTypes.size == ref.params.size &&
+                    method.parameterTypes.zip(ref.params).all { (actual, old) -> actual.toString() == old }
+            }
+            else -> def.fields.any { field -> field.name == ref.name && field.type == ref.type }
+        }
+    }
+
     /** Owners inside the mapped package for an absent owner, or empty when unmapped. */
     fun owners(owner: String): List<String> {
+        TypePins.table[owner]?.let { pinned -> if (context.classDef(pinned) != null) return listOf(pinned) }
         val target = moves[packageOf(owner)] ?: return emptyList()
         return listOf(target + owner.substringAfterLast('/')).filter { context.classDef(it) != null }
     }
@@ -274,7 +328,16 @@ internal fun auditExtensionClass(context: BytecodePatchContext, def: ClassDef): 
         }
     }
     val rows = mutableListOf<AuditRow>()
-    val rescue = PackageRescue(context, missingOwnersOf(allRefs))
+    val memberRefs = allRefs.mapNotNull { ref ->
+        when (ref) {
+            is MethodReference -> PackageRescue.Reference(
+                ref.definingClass, ref.name, ref.parameterTypes.map { it.toString() }, null,
+            )
+            is FieldReference -> PackageRescue.Reference(ref.definingClass, ref.name, null, ref.type.toString())
+            else -> null
+        }
+    }
+    val rescue = PackageRescue(context, missingOwnersOf(allRefs), memberRefs)
 
     fun method(reference: MethodReference) {
         if (!isAppOwned(reference.definingClass) || reference.definingClass.startsWith(EXTENSION_PREFIX)) return

@@ -101,11 +101,21 @@ jobs:
           path: .cache
           key: vkvideo-apk-${{ hashFiles('version.mk') }}
 
+      # A restored cache entry is only trusted after its bytes match TARGET_SHA256;
+      # the patch gate must never run on a stale or truncated file just because the
+      # name and size look right.
       - name: Fetch target APK
         run: |
           set -euo pipefail
           VERSION="$(sed -nE 's/^TARGET_VERSION := (.*)$/\1/p' version.mk)"
-          test -s ".cache/vkvideo-${VERSION}.apk" || ./scripts/fetch-apk.sh
+          SHA="$(sed -nE 's/^TARGET_SHA256 := (.*)$/\1/p' version.mk)"
+          APK=".cache/vkvideo-${VERSION}.apk"
+          if [ ! -s "$APK" ] || [ "$(sha256sum "$APK" | cut -d' ' -f1)" != "$SHA" ]; then
+            echo "cache miss or hash mismatch — refetching"
+            rm -f "$APK"
+            ./scripts/fetch-apk.sh
+          fi
+          echo "$SHA  $APK" | sha256sum -c -
 
       - name: Build patch bundle
         run: make rvp
