@@ -87,7 +87,7 @@ internal fun packageContents(context: BytecodePatchContext): Map<String, Set<Str
  * The discriminator for groups that are *only* type references (no member refs to
  * score). A letter-named package that merely happens to own `b`, `c`, `e` has
  * POJOs there — `Object`, or a shared app base — while the real family extends
- * framework types (`Drawable`, `View`). Abstraction os names, not coincidence.
+ * framework types (`Drawable`, `View`): abstraction over names, not coincidence.
  */
 internal fun packageSubstance(context: BytecodePatchContext, pkg: String, simples: Collection<String>): Int {
     val defs = classDefsByType(context)

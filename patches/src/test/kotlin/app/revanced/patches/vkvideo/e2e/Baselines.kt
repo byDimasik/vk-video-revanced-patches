@@ -45,8 +45,11 @@ public object Baselines {
 
     private val candidateDirs = listOf(File(".cache"), File("/app/.cache"), File("../.cache"))
 
+    // "1" is the shell idiom (`VKVIDEO_E2E=1 make test-e2e`), "true" the JVM one;
+    // both must enable strict mode or the run silently skips instead of failing.
     fun isStrict(): Boolean =
-        System.getProperty(STRICT_PROPERTY) == "true" || System.getenv("VKVIDEO_E2E") == "true"
+        System.getProperty(STRICT_PROPERTY).let { it == "true" || it == "1" } ||
+            System.getenv("VKVIDEO_E2E").let { it == "true" || it == "1" }
 
     fun all(): List<Baseline> {
         val table = javaClass.getResourceAsStream("/e2e/baselines.tsv")
