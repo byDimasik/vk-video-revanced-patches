@@ -267,7 +267,11 @@ internal fun remapAppTypes(context: BytecodePatchContext, source: String): Strin
             .map { (pkg, names) ->
                 val exact = group.count { ref ->
                     val def = classDef(pkg + ref.owner.substringAfterLast('/')) ?: return@count false
-                    def.methods.any { method ->
+                    // A bare type reference (empty member name) scores on the class
+                    // existing: there is no member shape to compare, and scoring it 0
+                    // made whole `is7/*`-style type groups fall through to the
+                    // package-size tie-break and map to the wrong package.
+                    ref.name.isEmpty() || def.methods.any { method ->
                         method.name == ref.name && method.parameterTypes.size == ref.params.size &&
                             method.parameterTypes.zip(ref.params).all { (actual, old) -> actual.toString() == old }
                     }

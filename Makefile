@@ -1,4 +1,4 @@
-.PHONY: all build test test-e2e test-e2e-static test-e2e-agent test-release-scripts e2e-cold-launch e2e-install-login probe check fetch-apk rvp clean
+.PHONY: all build test test-audit test-e2e test-e2e-static test-e2e-agent test-release-scripts e2e-cold-launch e2e-install-login probe check fetch-apk patch rvp clean
 
 all: build
 
@@ -10,6 +10,16 @@ test:
 
 test-e2e:
 	./gradlew -Dvkvideo.e2e=true :patches:cleanTest :patches:test --tests "app.revanced.patches.vkvideo.e2e.*"
+
+# Structural audit classes only (PR-blocking `smali-audit` CI job): field opcodes,
+# register types, conditional polarity and the structural invariants. No device
+# and no APK, so it runs on every push.
+test-audit:
+	./gradlew :patches:cleanTest :patches:test \
+		--tests "*FieldOpcodeAuditTest" \
+		--tests "*RegisterTypeAuditTest" \
+		--tests "*ConditionalPolarityAuditTest" \
+		--tests "*E2eStructuralInvariantsTest"
 
 # Deterministic structural suite (PR-blocking, no device, no APK snapshot).
 test-e2e-static:
@@ -42,6 +52,17 @@ test-release-scripts:
 
 fetch-apk:
 	./scripts/fetch-apk.sh
+
+# Patch a base APK. The wrapper fails the step on any CLI SEVERE line, which the
+# CLI itself does not (issue #114 baseline).
+#   make patch BASE=/path/base.apk [APK_OUT=out/patched.apk] [BUNDLE=tools/vk-video-patches.rvp]
+BUNDLE ?= $(CURDIR)/patches/build/libs/vk-video-patches.rvp
+APK_OUT ?= $(CURDIR)/out/patched.apk
+
+patch:
+	./gradlew rvp
+	@mkdir -p $(dir $(APK_OUT))
+	./scripts/run-cli-strict.sh -p $(BUNDLE) -b -o $(APK_OUT) $(BASE)
 
 rvp:
 	./gradlew rvp

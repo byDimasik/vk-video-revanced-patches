@@ -117,6 +117,8 @@ internal fun resolveTypes(instructions: List<BuilderInstruction>): SettingsMenuT
         menuItemWrapper = wrapperType,
         menuItemClass = itemClass,
         iconResourceId = icon,
+        itemCtorParams = (itemConstructor as ReferenceInstruction).reference
+            .let { (it as MethodReference).parameterTypes.map { param -> param.toString() } },
     )
 }
 

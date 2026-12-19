@@ -121,11 +121,45 @@ private fun candidateOwners(context: BytecodePatchContext, owner: String): List<
         .filter { context.classDef(it) != null }
 }
 
+/**
+ * Whole-class package rescue, the audit-side twin of the remap's step 2.
+ *
+ * An obfuscated package moves as a unit (`Lis7/…` → `Lnp7/…` in 1.171). Resolving
+ * one absent type at a time cannot see that, because a bare simple name (`c`)
+ * exists in dozens of packages; the group of simple names the class references
+ * together is what identifies the target package.
+ */
+private class PackageRescue(private val context: BytecodePatchContext, missingOwners: Set<String>) {
+    private val moves: Map<String, String> = run {
+        if (missingOwners.isEmpty()) return@run emptyMap()
+        val contents = packageContents(context)
+        missingOwners.map { packageOf(it) }.distinct()
+            .filter { from -> FIXED_PACKAGES.none { from.startsWith(it) } }
+            .mapNotNull { from ->
+                val wanted = missingOwners.filter { packageOf(it) == from }.map { it.substringAfterLast('/') }.toSet()
+                val coverage = contents.entries.maxOfOrNull { (_, names) -> names.count { it in wanted } } ?: return@mapNotNull null
+                if (coverage == 0) return@mapNotNull null
+                val target = contents.entries
+                    .filter { (_, names) -> names.count { it in wanted } == coverage }
+                    .minByOrNull { (_, names) -> names.size }
+                    ?: return@mapNotNull null
+                from to target.key
+            }
+            .toMap()
+    }
+
+    /** Owners inside the mapped package for an absent owner, or empty when unmapped. */
+    fun owners(owner: String): List<String> {
+        val target = moves[packageOf(owner)] ?: return emptyList()
+        return listOf(target + owner.substringAfterLast('/')).filter { context.classDef(it) != null }
+    }
+}
+
 /** Resolves a method reference to the member that carries its shape now, if unique. */
-private fun resolveMethod(context: BytecodePatchContext, ref: TemplateRef): TemplateRef? {
+private fun resolveMethod(context: BytecodePatchContext, ref: TemplateRef, rescue: PackageRescue): TemplateRef? {
     val owners = buildList {
         context.classDef(ref.owner)?.let(::add)
-        candidateOwners(context, ref.owner).forEach { context.classDef(it)?.let(::add) }
+        (rescue.owners(ref.owner) + candidateOwners(context, ref.owner)).forEach { context.classDef(it)?.let(::add) }
     }
     for (owner in owners) {
         val method: Method = resolveMember(context, owner, ref) ?: continue
@@ -139,11 +173,35 @@ private fun resolveMethod(context: BytecodePatchContext, ref: TemplateRef): Temp
     return null
 }
 
-/** Resolves a field by an identical name+type, then by a unique same-type field. */
-private fun resolveField(context: BytecodePatchContext, owner: String, name: String, type: String): String? {
+/**
+ * Reads a field by (owner, name, type) over the app, counting the instruction sites
+ * that mention it. Used to break same-type ties (see [resolveField]).
+ */
+private fun BytecodePatchContext.fieldReadSites(owner: String, name: String, type: String): Int {
+    val def = classDef(owner) ?: return 0
+    var count = 0
+    def.methods.forEach { method ->
+        method.implementation?.instructions?.forEach { instruction ->
+            val reference = (instruction as? ReferenceInstruction)?.reference as? FieldReference ?: return@forEach
+            if (reference.definingClass == owner && reference.name == name && reference.type == type) count++
+        }
+    }
+    return count
+}
+
+/**
+ * Resolves a field by an identical name+type, then by a same-type field.
+ *
+ * Two versions can keep a field's type and move only its name (`VideoAutoPlay.J`
+ * in 2.0 is `K` in 1.171) and the class then carries several fields of that type.
+ * A single same-type candidate is still the answer; with several, the one the app
+ * itself reads most is — name movement preserves the read sites, the same tie-break
+ * the method resolver uses.
+ */
+private fun resolveField(context: BytecodePatchContext, owner: String, name: String, type: String, rescue: PackageRescue): String? {
     val owners = buildList {
         context.classDef(owner)?.let(::add)
-        candidateOwners(context, owner).forEach { context.classDef(it)?.let(::add) }
+        (rescue.owners(owner) + candidateOwners(context, owner)).forEach { context.classDef(it)?.let(::add) }
     }
     for (def in owners) {
         val chain = context.appChain(def.type).defs
@@ -152,13 +210,24 @@ private fun resolveField(context: BytecodePatchContext, owner: String, name: Str
         }
         val sameType = chain.flatMap { d -> d.fields.filter { it.type == type }.map { d.type to it.name } }.distinct()
         if (sameType.size == 1) return "${sameType[0].first}->${sameType[0].second}:$type"
+        if (sameType.size > 1) {
+            val ranked = sameType
+                .map { (declaring, field) -> Triple(declaring, field, context.fieldReadSites(declaring, field, type)) }
+                .sortedByDescending { it.third }
+            val best = ranked.first()
+            if (best.third > 0 && ranked.drop(1).none { it.third == best.third }) {
+                return "${best.first}->${best.second}:$type"
+            }
+        }
     }
     return null
 }
 
 /** Resolves an absent class by a unique package candidate carrying its simple name. */
-private fun resolveType(context: BytecodePatchContext, type: String): String? =
-    candidateOwners(context, type).singleOrNull()
+private fun resolveType(context: BytecodePatchContext, type: String, rescue: PackageRescue): String? {
+    rescue.owners(type).singleOrNull()?.let { return it }
+    return candidateOwners(context, type).singleOrNull()
+}
 
 /**
  * A reference the compiled class makes and whether the dexes can satisfy it.
@@ -175,7 +244,37 @@ internal data class AuditRow(val reference: String, val resolved: Boolean, val c
  * are never inherited, exactly as the ART verifier sees them.
  */
 internal fun auditExtensionClass(context: BytecodePatchContext, def: ClassDef): List<AuditRow> {
+    fun missingOwnersOf(refs: List<Any>): Set<String> = buildSet {
+        refs.forEach { ref ->
+            val owner = when (ref) {
+                is String -> ref
+                is MethodReference -> ref.definingClass
+                is FieldReference -> ref.definingClass
+                is TypeReference -> ref.type.toString()
+                else -> return@forEach
+            }
+            val element = elementType(owner)
+            if (isAppOwned(element) && !element.startsWith(EXTENSION_PREFIX) && context.classDef(element) == null) add(element)
+        }
+    }
+
+    val allRefs = buildList<Any> {
+        def.fields.forEach { add(it) }
+        def.methods.forEach { method ->
+            add(method.returnType.toString())
+            method.parameterTypes.forEach { add(it.toString()) }
+            method.implementation?.instructions?.forEach { instruction ->
+                when (val reference = (instruction as? ReferenceInstruction)?.reference) {
+                    is MethodReference -> add(reference)
+                    is FieldReference -> add(reference)
+                    is TypeReference -> add(reference.type)
+                    else -> Unit
+                }
+            }
+        }
+    }
     val rows = mutableListOf<AuditRow>()
+    val rescue = PackageRescue(context, missingOwnersOf(allRefs))
 
     fun method(reference: MethodReference) {
         if (!isAppOwned(reference.definingClass) || reference.definingClass.startsWith(EXTENSION_PREFIX)) return
@@ -190,7 +289,7 @@ internal fun auditExtensionClass(context: BytecodePatchContext, def: ClassDef): 
             context.methodDeclared(reference.definingClass, reference.name, params, returns)
         }
         val fix = if (resolved) null else {
-            resolveMethod(context, TemplateRef(reference.definingClass, reference.name, params, returns))
+            resolveMethod(context, TemplateRef(reference.definingClass, reference.name, params, returns), rescue)
                 ?.let { "${it.owner}->${it.name}(${it.params.joinToString("")})${it.returnType}" }
         }
         rows += AuditRow(text, resolved, fix)
@@ -201,7 +300,7 @@ internal fun auditExtensionClass(context: BytecodePatchContext, def: ClassDef): 
         val type = reference.type.toString()
         val text = "${reference.definingClass}->${reference.name}:$type"
         val resolved = context.fieldDeclared(reference.definingClass, reference.name, type)
-        rows += AuditRow(text, resolved, if (resolved) null else resolveField(context, reference.definingClass, reference.name, type))
+        rows += AuditRow(text, resolved, if (resolved) null else resolveField(context, reference.definingClass, reference.name, type, rescue))
     }
 
     fun type(descriptor: String) {
@@ -212,7 +311,7 @@ internal fun auditExtensionClass(context: BytecodePatchContext, def: ClassDef): 
         // prefix: replacing "[Lp72/j;" with "Lv72/j;" would turn an array signature,
         // new-array operand or check-cast into a scalar one.
         val prefix = descriptor.takeWhile { it == '[' }
-        rows += AuditRow(descriptor, resolved, if (resolved) null else resolveType(context, element)?.let { prefix + it })
+        rows += AuditRow(descriptor, resolved, if (resolved) null else resolveType(context, element, rescue)?.let { prefix + it })
     }
 
     def.fields.forEach { field(it) }

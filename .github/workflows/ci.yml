@@ -41,9 +41,36 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_ACTOR: ${{ github.actor }}
 
+  # Dedicated structural-audit gate (#114 Phase 3). FieldOpcodeAuditTest caught an
+  # `iget` on a boolean, RegisterTypeAuditTest a register-type escape and
+  # E2eStructuralInvariantsTest the injected shapes — none of them are visible to
+  # the functional suites, which stayed green through all three bugs. The job is
+  # separate so a regression names the audit in the check list; branch protection
+  # requires it.
+  smali-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v3
+
+      - name: Run structural audit classes
+        run: make test-audit
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_ACTOR: ${{ github.actor }}
+
   # PR-blocking deterministic e2e layer (#100): the structural smali invariants
-  # won in #78-#98. No device and no APK snapshot, so it runs on every PR and
-  # fails the PR on any regression. Branch protection requires this check.
+  # won in #78-#98 plus a strict CLI patch run. No device, so it runs on every PR
+  # and fails the PR on any regression. Branch protection requires this check.
   deterministic-e2e:
     needs: build-and-check
     runs-on: ubuntu-latest
@@ -65,3 +92,30 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_ACTOR: ${{ github.actor }}
+
+      # The CLI exits 0 on SEVERE patch failures, so the patch run alone proves
+      # nothing; scripts/run-cli-strict.sh turns those lines into a failed step.
+      - name: Cache target APK
+        uses: actions/cache@v4
+        with:
+          path: .cache
+          key: vkvideo-apk-${{ hashFiles('version.mk') }}
+
+      - name: Fetch target APK
+        run: |
+          set -euo pipefail
+          VERSION="$(sed -nE 's/^TARGET_VERSION := (.*)$/\1/p' version.mk)"
+          test -s ".cache/vkvideo-${VERSION}.apk" || ./scripts/fetch-apk.sh
+
+      - name: Build patch bundle
+        run: make rvp
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_ACTOR: ${{ github.actor }}
+
+      - name: Patch with SEVERE detection
+        run: |
+          set -euo pipefail
+          VERSION="$(sed -nE 's/^TARGET_VERSION := (.*)$/\1/p' version.mk)"
+          ./scripts/run-cli-strict.sh -p patches/build/libs/vk-video-patches.rvp \
+            -b -o out/ci-patched.apk ".cache/vkvideo-${VERSION}.apk"

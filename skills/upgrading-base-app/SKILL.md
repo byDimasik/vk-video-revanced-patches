@@ -17,6 +17,30 @@ not cold-launch tested via adb**.
   the new patch target.
 - Patches fail to match fingerprints after an app update.
 
+## Phase 0.5 — baseline (MANDATORY, before any fix)
+
+Every 2.0 phase that "knew" what was wrong from the spike was wrong about something; the
+baseline stage corrected it twice. Nothing gets edited, relaxed or re-pointed until this
+exists, and a spike finding is only a *hypothesis* to check here — re-verify it, never
+inherit it.
+
+Record, in the issue:
+
+1. **Probe report.** `make probe APK=<new base>` (plus `--baseline <old base>`), full
+   survived/drifted/vanished table. It is the work list and its rows are the only anchors
+   that may be re-pointed.
+2. **CLI SEVERE inventory.** Build the bundle and patch the stock base with
+   `./scripts/run-cli-strict.sh` (`make patch BASE=…`), collect every `SEVERE:` line. Each
+   one is a fingerprint that must be re-anchored — the CLI still exits 0 without them.
+3. **Test-failure map.** `make test-audit` and `VKVIDEO_E2E=1 make test-e2e` against the new
+   base: which audit rows, which reference sweeps, which real-APK tests fail. Structural
+   failures name the register/type/opcode class of the bug before any device time is spent.
+4. **Delta against the previous upgrade's findings.** Say explicitly which predicted drift
+   actually happened and which did not; a prediction that came true for the wrong reason is
+   still a wrong prediction and costs the next upgrade.
+
+The baseline must be repeated after any base re-pull — a new sha invalidates it.
+
 ## Pipeline
 
 1. **Acquire the full split set** from a device that has the new version:
@@ -27,15 +51,18 @@ not cold-launch tested via adb**.
    Prefer a device pull over mirrors: apkpure serves base-only (no arm64 libs) unless signed URLs,
    RuStore/apkcombo endpoints rot. The base alone is NOT installable on 64-bit-only phones.
 
-2. **Run the ReVanced CLI** (from repo root, tools/ live in the project parent):
+2. **Run the ReVanced CLI through the strict wrapper** (from repo root):
    ```
-   java -Xmx4g -jar tools/revanced-cli-6.0.0-all.jar patch \
-     -p tools/vk-video-patches.rvp -b -o out/patched-<ver>.apk <base.apk>
+   make patch BASE=<base.apk>                    # builds the bundle, then patches
+   ./scripts/run-cli-strict.sh -p <bundle.rvp> -b -o out/patched-<ver>.apk <base.apk>
    ```
+   - The CLI exits 0 while printing `SEVERE:` for a failed patch, so a raw
+     `java -jar … patch` looks green on a broken build. The wrapper tees the log, fails on
+     any `SEVERE` line, and fails when no output APK was written — always use it.
    - Flag is `-p`, not `--patches`; `-b` bypasses signature verification of the input APK.
    - RAM: `-Xmx4g` peaked at ~3 GB with zero swap use on 1.170 and 1.171 — the host now has an
      8 GB swapfile. Only add swap if `free` shows none AND the run swaps.
-   - Any `SEVERE: ... failed` line = a fingerprint that no longer matches. Fix before proceeding.
+   - Any `SEVERE: ... failed` line = a fingerprint that no longer matches. Fix and re-run.
 
 3. **Fix fingerprint drift**: strings anchors survive renames best. Baksmali the dexes that contain
    the anchor strings (the CLI jar embeds baksmali:
@@ -127,6 +154,29 @@ not cold-launch tested via adb**.
      history.
    - Bump nothing else: patch compat is package-level, not version-level.
 
+## Anchor rules (which anchors survive a redesign)
+
+Pick anchors by stability, not by convenience. In decreasing order of safety:
+
+1. **Resource names** (`id/seek_bar`, `layout/catalog_video_topshelf`) — re-read the ids
+   from `aapt2 dump resources` every version and interpolate them; the name is the anchor,
+   the number never is.
+2. **String constants** the app keeps for logs/analytics (`error! verify new libraries…`,
+   segment labels) — obfuscation does not touch them. Grep the dexes, never guess.
+3. **Unobfuscated field/method names** on app classes (`VideoFile`, `setProgressDrawable`,
+   `VKTopBar`) and column names in `res/values`.
+4. **Shape-only anchors** — parameter/register count, return type, call-site count,
+   interface membership, first opcode. Use when every name is obfuscated; always combine
+   two independent shape facts so a re-purposed namesake cannot match.
+5. **Obfuscated method names and getters** (`K()`, `h`, `m$a`) — last resort. They move
+   every release *and* get re-purposed in place: 2.0 moved the `VideoFile` user-id getter
+   and turned the old name into an `int` getter, which is exactly the class of bug a name
+   anchor cannot see. If a template must name one, pin its shape in a test so the rename
+   fails the build instead of shipping a `NoSuchMethodError`.
+
+Never resolve a bare simple name across packages without the package group (the remap and
+the extension audit both do this): `c` exists in dozens of packages.
+
 ## Pitfalls
 
 - CLI `--patches` doesn't exist; use `-p`. CLI arg order: `patch -p <bundle> -b -o <out> <apk>`.
@@ -136,6 +186,29 @@ not cold-launch tested via adb**.
 - /tmp is a per-user-quota tmpfs: `df` can show free space while writes still fail. Move big
   artifacts to /home (ext4).
 - Pixel 8 Pro is 64-bit-only: armeabi-v7a-only libs → `INSTALL_FAILED_NO_MATCHING_ABIS`.
+
+## Device verification (beyond the directed flow)
+
+Directed flows prove the happy path and nothing else. A tick handler passed every directed
+skip test and crashed real browsing within minutes because a field it read had been
+re-purposed. For any dex-rewriting patch, on top of the device-test checklist:
+
+- **Real-use periodic scenarios.** Exercise the changed callbacks while the app is in the
+  states users leave it in: browse the feed with the mini-player up, lock and unlock and
+  resume, rotate, open and close the player, rebind the holder across items. Prove the
+  callback ran (`logcat | grep -c <tag>`), not just that the screen looked fine.
+- **Timed capture, not `logcat -d`.** Clear the buffer, then capture live to a project-dir
+  file for the whole scenario: rotation drops a spammy tag out of the main buffer in under
+  a minute, so an absence in a `-d` sweep proves nothing.
+- **A/B two devices, identical input.** When the owner reports a bug, or when a diagnosis
+  could be device-level, replay the *same* video id and the *same* flow on the Samsung with
+  the same build. Identical behaviour = data/flow cause; different = device-level cause
+  (ART version, density, UI shell). Quote both captures.
+- **Stricter verifier.** A dex patch that passes Samsung can still VerifyError on the Pixel
+  (newer ART); both phones for dex work, and zero `VerifyError` lines is the pass bar.
+- **Standard post-install sweep.** The nightly script records `lastInstallCrashDelta` and
+  `lastInstallVerifyErrors`; read them before trusting an install, and treat a non-zero
+  value as a failed gate even when the launcher looked fine.
 
 ## 1.171 findings (Dec 2026) — read before the next upgrade
 

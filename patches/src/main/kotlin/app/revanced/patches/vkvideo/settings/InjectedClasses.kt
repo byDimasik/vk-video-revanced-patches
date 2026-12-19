@@ -42,6 +42,8 @@ internal data class SettingsMenuTypes(
     val menuItemWrapper: String,
     val menuItemClass: String,
     val iconResourceId: Int,
+    /** Parameter list of the item constructor as the app itself calls it. */
+    val itemCtorParams: List<String>,
 )
 
 /**
@@ -265,10 +267,16 @@ private fun adsSettingsSmali(types: SettingsMenuTypes): String = """
         new-instance v4, $START_SETTINGS_CLASS
         invoke-direct {v4}, $START_SETTINGS_CLASS-><init>()V
         const/4 v5, 0x1
-        # Title-first ctor: 2.0's call site uses the int form `(II...)`, which takes a
-        # string-resource id we do not ship. The class still declares this String-title
-        # overload and delegates to it, so the literal title survives.
-        invoke-direct {v1, v3, v2, v5, v4}, ${types.menuItemClass}-><init>(Ljava/lang/String;IZLkotlin/jvm/functions/Function1;)V
+        # The constructor shape is taken from the app's own call site (PLAYER_SETTINGS):
+        # 1.171 calls `(I, String, Function1, Z)` directly; 2.0's site uses the int-title
+        # `(I, I, Function1, Z)` form whose second argument is a string-resource id we do
+        # not ship, but the class still declares the String-title overload, so we call
+        # that with the literal and keep the argument order it wants.
+        ${if (types.itemCtorParams == listOf("I", "Ljava/lang/String;", "Lkotlin/jvm/functions/Function1;", "Z")) {
+            "invoke-direct {v1, v2, v3, v4, v5}, ${types.menuItemClass}-><init>(ILjava/lang/String;Lkotlin/jvm/functions/Function1;Z)V"
+        } else {
+            "invoke-direct {v1, v3, v2, v5, v4}, ${types.menuItemClass}-><init>(Ljava/lang/String;IZLkotlin/jvm/functions/Function1;)V"
+        }}
 
         new-instance v2, ${types.menuItemWrapper}
         invoke-direct {v2, v0, v1}, ${types.menuItemWrapper}-><init>(ILjava/lang/Object;)V
