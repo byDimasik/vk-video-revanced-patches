@@ -1003,8 +1003,8 @@ private fun skipEngineSmali(): String = """
         sub-long v5, v5, v3
         const-wide/16 v3, 0x5dc
         cmp-long v1, v5, v3
-        # if-gez = younger than the grace.
-        if-gez v1, :ret
+        # if-ltz = age < grace (a negative age-minus-grace): a young build keeps the frame.
+        if-ltz v1, :ret
         sget-object v1, $SKIP_ENGINE_CLASS->HEALTHY:Ljava/lang/ref/WeakReference;
         if-eqz v1, :ret
         invoke-virtual {v1}, Ljava/lang/ref/WeakReference;->get()Ljava/lang/Object;
@@ -2144,8 +2144,8 @@ private fun skipEngineSmali(): String = """
         sub-long v3, v3, v5
         const-wide/16 v5, 0x5dc
         cmp-long v1, v3, v5
-        # if-gez = younger than the 1.5 s grace.
-        if-gez v1, :lost
+        # if-ltz = age < the 1.5 s grace: a young incumbent keeps ownership.
+        if-ltz v1, :lost
 
         :reclaim
         sput-object v14, $SKIP_ENGINE_CLASS->ACTIVE:$SKIP_STATE_CLASS;

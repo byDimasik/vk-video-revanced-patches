@@ -952,7 +952,7 @@ class E2eStructuralInvariantsTest {
         assertTrue(Regex("""invoke-static \{v14\}, \S+;->live\(\S+\)Z\s+move-result v\d+\s+if-eqz v\d+, :lost""").containsMatchIn(block), "a dead challenger still takes ownership")
         assertTrue(Regex("""sget-object v\d+, \S+;->ACTIVE:\S+\s+if-eqz v\d+, :reclaim""").containsMatchIn(block), "a null ACTIVE is not reclaimed from")
         assertTrue(Regex("""invoke-static \{v\d+\}, \S+;->live\(\S+\)Z\s+move-result v\d+\s+if-nez v\d+, :lost""").containsMatchIn(block), "a live incumbent no longer keeps ownership")
-        assertTrue(Regex("""sub-long v\d+, v\d+, v\d+[\s\S]*?cmp-long v\d+, v\d+, v\d+[\s\S]*?if-gez v\d+, :lost""").containsMatchIn(block), "the fresh hand-off grace is gone or inverted")
+        assertTrue(Regex("""sub-long v\d+, v\d+, v\d+[\s\S]*?cmp-long v\d+, v\d+, v\d+[\s\S]*?if-ltz v\d+, :lost""").containsMatchIn(block), "the fresh hand-off grace is gone or inverted")
         // The reclaim arm must publish the challenger before the kill path.
         val untilLate = tick.substring(reclaim.range.first, lost)
         assertTrue(untilLate.contains(smali("$SKIP_ENGINE_CLASS->ACTIVE:$SKIP_STATE_CLASS")), "reclaim does not republish ACTIVE")
@@ -989,7 +989,7 @@ class E2eStructuralInvariantsTest {
         assertTrue(grace > blind, "the hand-off grace is checked before the blind flag")
         assertTrue(healthy > grace, "the fallback runs before the grace")
         assertTrue(
-            Regex("""cmp-long v\d+, v\d+, v\d+[\s\S]*?if-gez v\d+, :ret""").containsMatchIn(active),
+            Regex("""cmp-long v\d+, v\d+, v\d+[\s\S]*?if-ltz v\d+, :ret""").containsMatchIn(active),
             "the grace polarity is gone or inverted",
         )
     }
