@@ -126,14 +126,14 @@ private fun candidateOwners(context: BytecodePatchContext, owner: String): List<
  * the contract). Only consulted when the left side is absent from this APK.
  */
 private object TypePins {
-    val table: Map<String, String> by lazy {
+    val table: Map<String, List<String>> by lazy {
         val stream = TypePins::class.java.getResourceAsStream("/vkvideo/type-pins.tsv") ?: return@lazy emptyMap()
         stream.bufferedReader().useLines { lines ->
             lines.map(String::trim)
                 .filter { it.isNotEmpty() && !it.startsWith("#") }
                 .mapNotNull { line ->
                     val parts = line.split('\t')
-                    if (parts.size == 2) parts[0] to parts[1] else null
+                    if (parts.size == 2) parts[0] to parts[1].split(',').map(String::trim) else null
                 }
                 .toMap()
         }
@@ -203,7 +203,9 @@ private class PackageRescue(
 
     /** Owners inside the mapped package for an absent owner, or empty when unmapped. */
     fun owners(owner: String): List<String> {
-        TypePins.table[owner]?.let { pinned -> if (context.classDef(pinned) != null) return listOf(pinned) }
+        TypePins.table[owner]?.forEach { pinned ->
+            if (context.classDef(pinned) != null) return listOf(pinned)
+        }
         val target = moves[packageOf(owner)] ?: return emptyList()
         return listOf(target + owner.substringAfterLast('/')).filter { context.classDef(it) != null }
     }

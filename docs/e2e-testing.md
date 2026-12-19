@@ -101,3 +101,13 @@ The Pixel is never touched unless `E2E_SERIAL` names it.
 - **The CLI run is strict.** `scripts/run-cli-strict.sh` fails on any `SEVERE:` line; the
   `deterministic-e2e` job patches the fetched base with it, because `revanced-cli` exits 0
   on failed patches.
+
+### Two 2.0 builds, and slot pins
+
+The 2.0 device pull and the mirror 2.0 rebuild obfuscate differently (`is7/*` vs
+`gs7/*`), so a fixed template name can be absent from a same-version APK. Types no
+rule can place get an explicit ordered slot list in
+`patches/src/main/resources/vkvideo/type-pins.tsv`; the first candidate present
+wins and the file records every known layout. Add a candidate when a new build
+family appears, and re-verify with
+`./scripts/run-cli-strict.sh … <that build>` before trusting it.
