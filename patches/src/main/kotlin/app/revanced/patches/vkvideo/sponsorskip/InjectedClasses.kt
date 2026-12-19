@@ -770,14 +770,23 @@ private fun skipStateSmali(): String = """
     .field public detached:Z
     .field public frozen:Z
     .field public seenPos:Z
+    # Built-at clock: a state only yields ACTIVE once it is old enough that a position
+    # report from its own controller is overdue (a fresh hand-off of a real video).
+    .field public bornMs:J
+    # Last tick had neither a position nor an attached surface: a blind state cannot
+    # render, and must not strip a healthy binding (#120 resume).
+    .field public blind:Z
     # The controller's live video, refreshed by every tick; never an identity anchor.
     .field public video:Lcom/vk/dto/common/VideoFile;
 
     .method public constructor <init>(Lp73/a;$SEGMENT_ARRAY[ZLandroid/os/Handler;Ljava/lang/Runnable;)V
-        .registers 7
+        .registers 8
 
         invoke-direct {p0}, Ljava/lang/Object;-><init>()V
         iput-object p1, p0, $SKIP_STATE_CLASS->controller:Lp73/a;
+        invoke-static {}, Landroid/os/SystemClock;->elapsedRealtime()J
+        move-result-wide v0
+        iput-wide v0, p0, $SKIP_STATE_CLASS->bornMs:J
         iput-object p2, p0, $SKIP_STATE_CLASS->segments:$SEGMENT_ARRAY
         iput-object p3, p0, $SKIP_STATE_CLASS->consumed:[Z
         iput-object p4, p0, $SKIP_STATE_CLASS->handler:Landroid/os/Handler;
@@ -797,6 +806,7 @@ private fun skipStateSmali(): String = """
         iput-boolean p1, p0, $SKIP_STATE_CLASS->detached:Z
         iput-boolean p1, p0, $SKIP_STATE_CLASS->frozen:Z
         iput-boolean p1, p0, $SKIP_STATE_CLASS->seenPos:Z
+        iput-boolean p1, p0, $SKIP_STATE_CLASS->blind:Z
         return-void
     .end method
 """.trimIndent()
@@ -933,6 +943,10 @@ private fun skipEngineSmali(): String = """
     .field private static final MAIN:Landroid/os/Handler;
     .field private static volatile LAST_VIEW:Landroid/view/View;
     .field private static ACTIVE:$SKIP_STATE_CLASS;
+    # The last state that ticked with a live position and segments to draw: a blind ACTIVE
+    # (a rail-card controller after HOME, gp=-1 katt=0) yields to it, so an unknown tick
+    # can never strip a healthy binding or its bands (#120 resume).
+    .field private static volatile HEALTHY:Ljava/lang/ref/WeakReference;
     # Segments are keyed by video identity (owner id + video id), not held by a state
     # or a surface: every tick resolves its controller's live video and looks the
     # segments up, so nothing stale can survive a video change or a recycled view.
@@ -970,10 +984,117 @@ private fun skipEngineSmali(): String = """
     .end method
 
     .method public static active()$SKIP_STATE_CLASS;
-        .registers 1
+        .registers 8
 
         sget-object v0, $SKIP_ENGINE_CLASS->ACTIVE:$SKIP_STATE_CLASS;
+        if-eqz v0, :ret
+        # A blind ACTIVE cannot draw: keep painting the healthy state's bands instead of
+        # clearing them for an empty rail-card state (#120 resume).
+        iget-boolean v1, v0, $SKIP_STATE_CLASS->blind:Z
+        if-eqz v1, :ret
+        sget-object v1, $SKIP_ENGINE_CLASS->HEALTHY:Ljava/lang/ref/WeakReference;
+        if-eqz v1, :ret
+        invoke-virtual {v1}, Ljava/lang/ref/WeakReference;->get()Ljava/lang/Object;
+        move-result-object v2
+        check-cast v2, $SKIP_STATE_CLASS;
+        if-eqz v2, :ret
+        invoke-static {v2}, $SKIP_ENGINE_CLASS;->live($SKIP_STATE_CLASS;)Z
+        move-result v3
+        if-nez v3, :ret
+        # A new video really playing must not be masked by the previous one's bands.
+        iget-object v3, v2, $SKIP_STATE_CLASS->video:Lcom/vk/dto/common/VideoFile;
+        iget-object v4, v0, $SKIP_STATE_CLASS->video:Lcom/vk/dto/common/VideoFile;
+        if-eqz v3, :video
+        if-eqz v4, :video
+        invoke-static {v3}, $SKIP_ENGINE_CLASS;->vidKey(Lcom/vk/dto/common/VideoFile;)J
+        move-result-wide v5
+        invoke-static {v4}, $SKIP_ENGINE_CLASS;->vidKey(Lcom/vk/dto/common/VideoFile;)J
+        move-result-wide v3
+        cmp-long v1, v5, v3
+        if-nez v1, :ret
+
+        :video
+        return-object v2
+
+        :ret
         return-object v0
+    .end method
+
+    # The last state known to render (live position + segments to draw), or null.
+    .method private static healthy()$SKIP_STATE_CLASS;
+        .registers 2
+
+        sget-object v0, $SKIP_ENGINE_CLASS->HEALTHY:Ljava/lang/ref/WeakReference;
+        if-eqz v0, :no
+        invoke-virtual {v0}, Ljava/lang/ref/WeakReference;->get()Ljava/lang/Object;
+        move-result-object v1
+        check-cast v1, $SKIP_STATE_CLASS;
+        return-object v1
+
+        :no
+        const/4 v1, 0x0
+        return-object v1
+    .end method
+
+    # Remembers a state that can render, for the blind-yield path and active().
+    .method private static salute($SKIP_STATE_CLASS;)V
+        .registers 3
+
+        if-eqz p0, :return
+        iget-object v0, p0, $SKIP_STATE_CLASS->segments:$SEGMENT_ARRAY;
+        if-eqz v0, :return
+        array-length v1, v0
+        if-eqz v1, :return
+        new-instance v0, Ljava/lang/ref/WeakReference;
+        invoke-direct {v0, p0}, Ljava/lang/ref/WeakReference;-><init>(Ljava/lang/Object;)V
+        sput-object v0, $SKIP_ENGINE_CLASS->HEALTHY:Ljava/lang/ref/WeakReference;
+
+        :return
+        return-void
+    .end method
+
+    # A blind ACTIVE hands ownership back to the healthy state the moment it can: the
+    # resume case must not wait for the healthy state's own next tick.
+    .method private static handBack($SKIP_STATE_CLASS;)V
+        .registers 3
+
+        invoke-static {}, $SKIP_ENGINE_CLASS;->healthy()$SKIP_STATE_CLASS;
+        move-result-object v0
+        if-eqz v0, :return
+        if-ne v0, p0, :return
+        invoke-static {v0}, $SKIP_ENGINE_CLASS;->live($SKIP_STATE_CLASS;)Z
+        move-result v1
+        if-nez v1, :return
+        sput-object v0, $SKIP_ENGINE_CLASS->ACTIVE:$SKIP_STATE_CLASS;
+
+        :return
+        return-void
+    .end method
+
+    # A live position is real playback; an attached surface alone is a player that has
+    # not reported yet. A rail card after HOME is neither (gp=-1, no surface).
+    .method private static live($SKIP_STATE_CLASS;)Z
+        .registers 8
+
+        if-eqz p0, :no
+        iget-object v0, p0, $SKIP_STATE_CLASS->controller:Lp73/a;
+        if-eqz v0, :no
+        invoke-interface {v0}, Lp73/a;->getPosition()J
+        move-result-wide v1
+        const-wide/16 v3, -0x1
+        cmp-long v1, v1, v3
+        if-nez v1, :attached
+        const/4 v1, 0x1
+        return v1
+
+        :attached
+        invoke-static {v0}, $SKIP_ENGINE_CLASS;->attachedTo(Lp73/a;)Z
+        move-result v1
+        return v1
+
+        :no
+        const/4 v1, 0x0
+        return v1
     .end method
 
     # Resume path: an app STOP drops the state (onRelease -> clear), but the video file and
@@ -1982,6 +2103,42 @@ private fun skipEngineSmali(): String = """
         invoke-static {v14}, $SKIP_ENGINE_CLASS;->current($SKIP_STATE_CLASS;)Z
         move-result v2
         if-nez v2, :owned
+        # Not the active state, but it may still be the real player: a blind ACTIVE (its last
+        # tick had neither a position nor an attached surface — a rail-card controller after
+        # HOME, gp=-1 katt=0) yields to any live challenger, so ownership comes back to the
+        # playing video instead of dying on the card's empty state (#120 resume). A live
+        # incumbent keeps it, which is what makes a fresh hand-off win its own transition.
+        invoke-static {v14}, $SKIP_ENGINE_CLASS;->live($SKIP_STATE_CLASS;)Z
+        move-result v2
+        if-nez v2, :lost
+        sget-object v1, $SKIP_ENGINE_CLASS->ACTIVE:$SKIP_STATE_CLASS;
+        if-eqz v1, :reclaim
+        invoke-static {v1}, $SKIP_ENGINE_CLASS;->live($SKIP_STATE_CLASS;)Z
+        move-result v2
+        if-eqz v2, :lost
+        iget-boolean v2, v1, $SKIP_STATE_CLASS->blind:Z
+        if-eqz v2, :lost
+        # Grace for a fresh hand-off: a state built a moment ago has not had its first
+        # position report yet, so an older live leftover must not dethrone it.
+        invoke-static {}, Landroid/os/SystemClock;->elapsedRealtime()J
+        move-result-wide v3
+        iget-wide v5, v1, $SKIP_STATE_CLASS->bornMs:J
+        sub-long v3, v3, v5
+        const-wide/16 v5, 0x5dc
+        cmp-long v3, v3, v5
+        if-gez v3, :lost
+        iget-object v2, v1, $SKIP_STATE_CLASS->view:Landroid/view/View;
+        if-eqz v2, :reclaim
+        invoke-virtual {v2}, Landroid/view/View;->isAttachedToWindow()Z
+        move-result v2
+        if-nez v2, :reclaim
+        goto :lost
+
+        :reclaim
+        sput-object v14, $SKIP_ENGINE_CLASS->ACTIVE:$SKIP_STATE_CLASS;
+        goto :owned
+
+        :lost
         invoke-static {v14}, $SKIP_BUTTON_CLASS;->hide($SKIP_STATE_CLASS;)V
         # stale(), not stop(): it also drops the MAP entry, so a superseded state cannot be
         # resurrected by a later onSeek walk over the map.
@@ -2288,6 +2445,11 @@ private fun skipEngineSmali(): String = """
         # weakref out later than it starts ticking, and a null weakref with a live
         # timeline is a live player, not a dead one.
         if-nez v5, :live_pos
+        # Blind tick: no position and no attached surface. It must not clobber a healthy
+        # binding — mark the state unknown and hand ownership back at once (#120 resume).
+        const/4 v2, 0x1
+        iput-boolean v2, v14, $SKIP_STATE_CLASS->blind:Z
+        invoke-static {v14}, $SKIP_ENGINE_CLASS;->handBack($SKIP_STATE_CLASS;)V
         # No live position in this state yet: hide beats rendering from timeline zero,
         # which is the first segment on a resume even when the player is at 0:40 (#103).
         iget v2, v14, $SKIP_STATE_CLASS->chipTicks:I
@@ -2320,6 +2482,10 @@ private fun skipEngineSmali(): String = """
         const/4 v2, 0x0
         iput v2, v14, $SKIP_STATE_CLASS->chipTicks:I
         iput v2, v14, $SKIP_STATE_CLASS->deadTicks:I
+        iput-boolean v2, v14, $SKIP_STATE_CLASS->blind:Z
+        # A live position with segments to draw is the healthy state the next blind tick
+        # falls back to.
+        invoke-static {v14}, $SKIP_ENGINE_CLASS;->salute($SKIP_STATE_CLASS;)V
         goto :live
 
         :live
@@ -2338,6 +2504,8 @@ private fun skipEngineSmali(): String = """
         const-string v10, "eval="
         invoke-direct {v7, v10}, Ljava/lang/StringBuilder;-><init>(Ljava/lang/String;)V
         invoke-virtual {v7, v6}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
+        const-string v10, "|"
+        invoke-virtual {v7, v10}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
         invoke-virtual {v7, v3, v4}, Ljava/lang/StringBuilder;->append(J)Ljava/lang/StringBuilder;
         invoke-virtual {v7}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
         move-result-object v7
@@ -2736,6 +2904,12 @@ private fun skipEngineSmali(): String = """
         invoke-virtual {v0, v1}, Landroid/os/Handler;->removeCallbacks(Ljava/lang/Runnable;)V
 
         :button
+        # A dying state must not stay the blind-tick fallback (#120 resume).
+        invoke-static {}, $SKIP_ENGINE_CLASS;->healthy()$SKIP_STATE_CLASS;
+        move-result-object v0
+        if-ne v0, p0, :detach
+        const/4 v0, 0x0
+        sput-object v0, $SKIP_ENGINE_CLASS->HEALTHY:Ljava/lang/ref/WeakReference;
         iget-object v2, p0, $SKIP_STATE_CLASS->listener:Landroid/view/View${'$'}OnLayoutChangeListener;
         if-eqz v2, :detach
         iget-object v0, p0, $SKIP_STATE_CLASS->listenerView:Landroid/view/View;

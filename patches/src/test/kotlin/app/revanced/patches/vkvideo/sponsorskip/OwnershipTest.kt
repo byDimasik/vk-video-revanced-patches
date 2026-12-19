@@ -13,7 +13,11 @@ import org.junit.jupiter.api.Test
 private object Ownership {
     data class View(val attached: Boolean, val id: Int)
 
-    data class State(val controller: Any = Any(), var view: View? = null)
+    data class State(val controller: Any = Any(), var view: View? = null, var position: Long = -1L, var blind: Boolean = false)
+
+    /** The #120 resume rule: a blind ACTIVE yields to a live challenger, a live one keeps it. */
+    private fun live(state: State?): Boolean =
+        state != null && (state.position >= 0L || state.view?.attached == true)
 
     class World {
         var active: State? = null
@@ -52,6 +56,33 @@ private object Ownership {
         fun tick(state: State): Boolean {
             val view = state.view ?: return false
             return view.attached && active === state
+        }
+
+        /**
+         * tick(): the ownership decision once current() said no. A blind ACTIVE (no position,
+         * no attached surface — a rail-card controller after HOME) hands ownership to any
+         * live challenger; a live incumbent keeps it, so a fresh hand-off wins its own
+         * transition.
+         */
+        fun claim(state: State): Boolean {
+            if (active === state) return true
+            if (!live(state)) return false
+            val owner = active
+            if (owner == null || !live(owner)) {
+                active = state
+                return true
+            }
+            if (owner.blind) return false
+            if (owner.view?.attached == true) return false
+            active = state
+            return true
+        }
+
+        /** tick() on the dead path: mark unknown and hand ownership to a healthy state. */
+        fun blindTick(state: State, healthy: State?) {
+            state.blind = true
+            if (healthy == null || healthy === state || !live(healthy)) return
+            active = healthy
         }
     }
 }
@@ -564,5 +595,57 @@ class OwnershipTest {
         assertTrue(tick.substring(jump).startsWith("add-long v10, v3, v10"), "unexpected jump arithmetic")
         assertTrue(tick.contains("iput-wide v10, v14, " + SKIP_STATE_CLASS + "->settleEndMs:J"), "a backward jump does not arm")
         assertTrue(Regex("""if-gez v\d+, :jumped""").containsMatchIn(tick.substring(jump)), "the arm is not behind a forward/equal skip")
+    }
+
+    // ---- #120 resume: a card controller must never own the bar ------------------
+
+    @Test
+    fun `a home resume leaves a blind card state without ownership`() {
+        val world = Ownership.World()
+        val card = Ownership.State()
+        val player = Ownership.State(position = 1_376_757L)
+        // HOME: the player is released, a rail preview card takes over as ACTIVE.
+        world.build(player, surface)
+        world.build(card, null)
+        card.blind = true
+        assertFalse(world.active === player, "the card did not take ACTIVE on the hand-off")
+        assertTrue(world.claim(player), "the playing video's state never reclaims")
+        assertTrue(world.active === player)
+        assertFalse(world.claim(card), "the blind card state keeps rendering")
+    }
+
+    @Test
+    fun `a blind tick hands ownership to the healthy state at once`() {
+        val world = Ownership.World()
+        val player = Ownership.State(position = 1_376_757L)
+        val card = Ownership.State()
+        world.build(player, surface)
+        world.build(card, null)
+        world.blindTick(card, player)
+        assertTrue(world.active === player, "the blind tick left the card as the owner")
+        assertTrue(card.blind, "the blind tick did not mark the state unknown")
+    }
+
+    @Test
+    fun `a blind but attached player keeps ownership over a live card`() {
+        // Tapping a card hands the video over before the player has a position: the
+        // player state is blind but attached, so a still-live card must not steal it back.
+        val world = Ownership.World()
+        val card = Ownership.State(position = 400_000L)
+        val player = Ownership.State()
+        world.build(card, null)
+        world.build(player, surface)
+        player.blind = true
+        assertFalse(world.claim(card), "the card stole ownership from the attached player")
+        assertTrue(world.active === player)
+    }
+
+    @Test
+    fun `a dead active is replaced by any live state`() {
+        val world = Ownership.World()
+        val dead = Ownership.State()
+        val live = Ownership.State(position = 10L)
+        world.build(dead, null)
+        assertTrue(world.claim(live), "a live state did not replace a dead active")
     }
 }

@@ -932,4 +932,70 @@ class E2eStructuralInvariantsTest {
         assertTrue(declared.contains(".field private static final SEGS:Ljava/util/HashMap;"), "no id-keyed segment map")
         assertTrue(declared.contains(".field private static final USED:Ljava/util/HashMap;"), "no id-keyed consumption map")
     }
+
+    // ---- #120 resume: a rail-card controller must never own the bar ---------------
+
+    @Test
+    fun `a non-owner tick reclaims ownership from a blind active only`() {
+        val tick = tick()
+        val cur = tick.indexOf("->current(")
+        val lost = Regex("(?m)^\\s*:lost\\s*$").find(tick)!!.range.first
+        val reclaim = Regex("(?m)^\\s*:reclaim\\s*$").find(tick)!!
+        assertTrue(cur in 0 until reclaim.range.first, "the reclaim path sits before the ownership gate")
+        assertTrue(reclaim.range.first < lost, "the reclaim label does not precede :lost")
+        val block = tick.substring(cur, lost)
+        // The challenger must be live, and the incumbent's blind flag decides.
+        assertTrue(block.contains(smali("$SKIP_ENGINE_CLASS;->live(")), "the challenger is not gated on being live")
+        assertTrue(block.contains(smali("$SKIP_STATE_CLASS->blind:Z")), "the incumbent's blind flag is never read")
+        assertTrue(block.contains("iget-boolean"), "the blind flag is read with a generic iget")
+        assertTrue(block.contains(smali("$SKIP_STATE_CLASS->view:Landroid/view/View;")), "the incumbent's surface is never probed")
+        assertTrue(block.contains("->isAttachedToWindow()Z"), "an attached incumbent is not exempt")
+        // The reclaim arm must publish the challenger before the kill path.
+        val untilLate = tick.substring(reclaim.range.first, lost)
+        assertTrue(untilLate.contains(smali("$SKIP_ENGINE_CLASS->ACTIVE:$SKIP_STATE_CLASS")), "reclaim does not republish ACTIVE")
+        assertTrue(untilLate.contains("sput-object"), "reclaim never writes ACTIVE")
+    }
+
+    @Test
+    fun `a blind tick marks itself unknown and hands ownership back`() {
+        val tick = tick()
+        val gate = tick.indexOf(smali("if-nez v5, :live_pos"))
+        val dead = tick.substring(gate, Regex("(?m)^\\s*:live_pos\\s*$").find(tick)!!.range.first)
+        assertTrue(dead.contains(smali("$SKIP_STATE_CLASS->blind:Z")), "the blind tick does not record the blind flag")
+        assertTrue(dead.contains("iput-boolean"), "the blind flag is written with a generic iput")
+        assertTrue(dead.contains(smali("$SKIP_ENGINE_CLASS;->handBack(")), "the blind tick does not hand ownership back")
+        val liveLabel = Regex("(?m)^\\s*:live\\s*$").find(tick)!!.range.first
+        assertTrue(liveLabel > gate, "the live label is not after the gate")
+        assertTrue(
+            tick.substring(gate, liveLabel).contains(smali("$SKIP_ENGINE_CLASS;->salute(")),
+            "a live tick does not offer itself as the healthy state",
+        )
+        assertTrue(
+            tick.substring(gate, liveLabel).contains(smali("iput-boolean")),
+            "a live tick does not clear the blind flag",
+        )
+    }
+
+    @Test
+    fun `active prefers the healthy state while the active one is blind`() {
+        val active = method(SKIP_ENGINE_CLASS, ".method public static active", "active()")
+        val blind = active.indexOf(smali("$SKIP_STATE_CLASS->blind:Z"))
+        val healthy = active.indexOf(smali("$SKIP_ENGINE_CLASS->HEALTHY:"))
+        assertTrue(blind > 0, "active never reads the blind flag")
+        assertTrue(healthy > blind, "active falls back before testing the blind flag")
+        assertTrue(active.contains(smali("$SKIP_ENGINE_CLASS;->live(")), "the fallback state is not required to be live")
+        assertTrue(active.contains(smali("$SKIP_ENGINE_CLASS;->vidKey(")), "a new video is not distinguished from the previous one")
+        val fallbackReturn = active.lastIndexOf("return-object v2")
+        val alive = active.lastIndexOf("return-object v0")
+        assertTrue(fallbackReturn in 0 until alive, "the healthy state is not the fallback return")
+    }
+
+    @Test
+    fun `a dying state clears the healthy pointer`() {
+        val stop = method(SKIP_ENGINE_CLASS, ".method private static stop", "stop()")
+        val healthy = stop.indexOf(smali("$SKIP_ENGINE_CLASS->HEALTHY:"))
+        assertTrue(healthy > 0, "stop leaves a dead state as the healthy fallback")
+        assertTrue(stop.contains("sput-object"), "the healthy pointer is never dropped")
+        assertTrue(stop.indexOf("removeCallbacks") < healthy, "the pointer is dropped before the ticker stops")
+    }
 }
