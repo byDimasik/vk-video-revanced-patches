@@ -95,6 +95,11 @@ jobs:
 
       # The CLI exits 0 on SEVERE patch failures, so the patch run alone proves
       # nothing; scripts/run-cli-strict.sh turns those lines into a failed step.
+      # fetch-apk.sh reads package/version badging with `aapt`, which the runner
+      # image does not carry.
+      - name: Install aapt
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq aapt
+
       - name: Cache target APK
         uses: actions/cache@v4
         with:
