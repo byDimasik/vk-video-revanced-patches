@@ -944,7 +944,9 @@ class SponsorSkipPatchTest {
         val tick = context.classDefs.first { it.type == SKIP_ENGINE_CLASS }.methods
             .first { it.name == "tick" }.instr()
 
-        val attached = tick.indexOfFirst {
+        // The render-flow probe is the LAST attachment read: the ownership head now probes
+        // the outgoing ACTIVE's surface before it decides who renders (#120 resume).
+        val attached = tick.indexOfLast {
             (it as? ReferenceInstruction)?.reference?.toString() == "Landroid/view/View;->isAttachedToWindow()Z"
         }
         assertTrue(attached >= 0, "tick does not probe the attachment")

@@ -932,4 +932,125 @@ class E2eStructuralInvariantsTest {
         assertTrue(declared.contains(".field private static final SEGS:Ljava/util/HashMap;"), "no id-keyed segment map")
         assertTrue(declared.contains(".field private static final USED:Ljava/util/HashMap;"), "no id-keyed consumption map")
     }
+
+    // ---- #120 resume: a rail-card controller must never own the bar ---------------
+
+    @Test
+    fun `a non-owner tick reclaims ownership from a blind active only`() {
+        val tick = tick()
+        val cur = tick.indexOf("->current(")
+        val lost = Regex("(?m)^\\s*:lost\\s*$").find(tick)!!.range.first
+        val reclaim = Regex("(?m)^\\s*:reclaim\\s*$").find(tick)!!
+        assertTrue(cur in 0 until reclaim.range.first, "the reclaim path sits before the ownership gate")
+        assertTrue(reclaim.range.first < lost, "the reclaim label does not precede :lost")
+        val block = tick.substring(cur, lost)
+        val steps = Regex("""(?:invoke-static \{v14\}, \S+;->live\(|sget-object v\d+, \S+;->ACTIVE:|invoke-static \{v\d+\}, \S+;->live\(|->bornMs:J|if-\w+ v\d+, :reclaim)""")
+            .findAll(block).map { it.value }.toList()
+        // A dead challenger loses; a live one wins from a null or dead ACTIVE; a live
+        // incumbent loses only to a build older than the grace.
+        assertTrue(steps.size >= 5, "the reclaim decision lost a step: $steps")
+        assertTrue(Regex("""invoke-static \{v14\}, \S+;->live\(\S+\)Z\s+move-result v\d+\s+if-eqz v\d+, :lost""").containsMatchIn(block), "a dead challenger still takes ownership")
+        assertTrue(Regex("""sget-object v\d+, \S+;->ACTIVE:\S+\s+if-eqz v\d+, :reclaim""").containsMatchIn(block), "a null ACTIVE is not reclaimed from")
+        assertTrue(Regex("""invoke-static \{v\d+\}, \S+;->live\(\S+\)Z\s+move-result v\d+\s+if-nez v\d+, :lost""").containsMatchIn(block), "a live incumbent no longer keeps ownership")
+        assertTrue(Regex("""sub-long v\d+, v\d+, v\d+[\s\S]*?cmp-long v\d+, v\d+, v\d+[\s\S]*?if-ltz v\d+, :lost""").containsMatchIn(block), "the fresh hand-off grace is gone or inverted")
+        // The reclaim arm must publish the challenger before the kill path.
+        val untilLate = tick.substring(reclaim.range.first, lost)
+        assertTrue(untilLate.contains(smali("$SKIP_ENGINE_CLASS->ACTIVE:$SKIP_STATE_CLASS")), "reclaim does not republish ACTIVE")
+        assertTrue(untilLate.contains("sput-object"), "reclaim never writes ACTIVE")
+    }
+
+    @Test
+    fun `a blind tick marks itself unknown and hands ownership back`() {
+        val tick = tick()
+        val gate = tick.indexOf(smali("if-nez v5, :live_pos"))
+        val dead = tick.substring(gate, Regex("(?m)^\\s*:live_pos\\s*$").find(tick)!!.range.first)
+        assertTrue(dead.contains(smali("$SKIP_STATE_CLASS->blind:Z")), "the blind tick does not record the blind flag")
+        assertTrue(dead.contains("iput-boolean"), "the blind flag is written with a generic iput")
+        assertTrue(dead.contains(smali("$SKIP_ENGINE_CLASS;->handBack(")), "the blind tick does not hand ownership back")
+        val liveLabel = Regex("(?m)^\\s*:live\\s*$").find(tick)!!.range.first
+        assertTrue(liveLabel > gate, "the live label is not after the gate")
+        assertTrue(
+            tick.substring(gate, liveLabel).contains(smali("iput-boolean")),
+            "a live tick does not clear the blind flag",
+        )
+        // HEALTHY is offered on the real-position path only, never on the remembered fallback.
+        val ok = Regex("(?m)^\\s*:pos_ok\\s*$").find(tick)!!.range.first
+        val fallback = Regex("(?m)^\\s*:fallback\\s*$").find(tick)!!.range.first
+        val salute = tick.indexOf(smali("$SKIP_ENGINE_CLASS;->salute("))
+        assertTrue(salute > ok && ok > fallback, "salute still records the remembered-position fallback")
+    }
+
+    @Test
+    fun `a fresh build is a switch, so active keeps it over the healthy state`() {
+        val active = method(SKIP_ENGINE_CLASS, ".method public static active", "active()")
+        val blind = active.indexOf(smali("$SKIP_STATE_CLASS->blind:Z"))
+        val grace = active.indexOf("->bornMs:J")
+        val healthy = active.indexOf(smali("$SKIP_ENGINE_CLASS->HEALTHY:"))
+        assertTrue(grace > blind, "the hand-off grace is checked before the blind flag")
+        assertTrue(healthy > grace, "the fallback runs before the grace")
+        assertTrue(
+            Regex("""cmp-long v\d+, v\d+, v\d+[\s\S]*?if-ltz v\d+, :ret""").containsMatchIn(active),
+            "the grace polarity is gone or inverted",
+        )
+    }
+
+    @Test
+    fun `active prefers the healthy state while the active one is blind`() {
+        val active = method(SKIP_ENGINE_CLASS, ".method public static active", "active()")
+        val blind = active.indexOf(smali("$SKIP_STATE_CLASS->blind:Z"))
+        val healthy = active.indexOf(smali("$SKIP_ENGINE_CLASS->HEALTHY:"))
+        assertTrue(blind > 0, "active never reads the blind flag")
+        assertTrue(healthy > blind, "active falls back before testing the blind flag")
+        assertTrue(active.contains(smali("$SKIP_ENGINE_CLASS;->live(")), "the fallback state is not required to be live")
+        assertTrue(active.contains(smali("$SKIP_ENGINE_CLASS;->vidKey(")), "a new video is not distinguished from the previous one")
+        val fallbackReturn = active.lastIndexOf("return-object v2")
+        val alive = active.lastIndexOf("return-object v0")
+        assertTrue(fallbackReturn in 0 until alive, "the healthy state is not the fallback return")
+    }
+
+    @Test
+    fun `a dying state clears the healthy pointer`() {
+        val stop = method(SKIP_ENGINE_CLASS, ".method private static stop", "stop()")
+        val healthy = stop.indexOf(smali("$SKIP_ENGINE_CLASS->HEALTHY:"))
+        assertTrue(healthy > 0, "stop leaves a dead state as the healthy fallback")
+        assertTrue(stop.contains("sput-object"), "the healthy pointer is never dropped")
+        // The pointer clear must branch onto a label that still runs the listener removal.
+        val listeners = Regex("(?m)^\\s*:listeners\\s*$").find(stop)!!.range.first
+        val guard = stop.lastIndexOf(":listeners", listeners - 1)
+        assertTrue(guard in 0 until listeners, "the HEALTHY guard jumps over the listener removal")
+        assertTrue(
+            stop.substring(listeners).contains(smali("$SKIP_STATE_CLASS->listener:")),
+            "the :listeners label does not reach the removal",
+        )
+        assertTrue(stop.indexOf("removeCallbacks") < healthy, "the pointer is dropped before the ticker stops")
+    }
+
+    @Test
+    fun `live is a position-or-surface test with the right polarity`() {
+        val live = code(method(SKIP_ENGINE_CLASS, ".method private static live", "live()"))
+        val cmp = live.indexOf("cmp-long")
+        val fallback = Regex("(?m)^\\s*:attached\\s*$").find(live)!!.range.first
+        // A zero compare is -1: only then is the surface consulted.
+        assertTrue(Regex("""cmp-long v\d+, v\d+, v\d+\s+if-eqz v\d+, :attached""").containsMatchIn(live), "the -1 branch is inverted or gone")
+        assertTrue(fallback > cmp, "the surface fallback is not behind the compare")
+        assertTrue(live.substring(0, fallback).contains("const/4 v1, 0x1"), "an available position no longer reads live")
+        assertTrue(live.substring(fallback).contains(smali("$SKIP_ENGINE_CLASS;->attachedTo(")), "the fallback no longer probes attachment")
+    }
+
+    @Test
+    fun `handBack rejects an identical or non-live candidate`() {
+        val back = code(method(SKIP_ENGINE_CLASS, ".method private static handBack", "handBack()"))
+        assertTrue(Regex("""if-eq v\d+, p0, :return""").containsMatchIn(back), "an identical candidate is not rejected")
+        assertTrue(Regex("""move-result v\d+\s+if-eqz v\d+, :return""").containsMatchIn(back), "a non-live candidate is not rejected")
+        assertTrue(back.contains(smali("$SKIP_ENGINE_CLASS->ACTIVE:")), "handBack never publishes an owner")
+    }
+
+    @Test
+    fun `active keeps the live answer when the fallback is dead`() {
+        val active = code(method(SKIP_ENGINE_CLASS, ".method public static active", "active()"))
+        assertTrue(
+            Regex("""invoke-static \{v\d+\}, \S+;->live\(\S+\)Z\s+move-result v\d+\s+if-eqz v\d+, :ret""").containsMatchIn(active),
+            "a dead fallback is still returned (inverted live polarity)",
+        )
+    }
 }
