@@ -144,6 +144,7 @@ internal val requiredMethods = mapOf(
         "rememberView:2", "viewOf:1", "redraw:1", "stateOf:1", "put:2", "clear:1", "stop:1", "active:0", "rearm:2",
         "rememberVideo:2", "videoOf:1", "truthVideo:2", "postVideo:2", "rememberBar:1", "findBar:2", "track:1", "revive:0", "onMain:0", "mainHandler:0", "postMain:1", "trace:2", "log:1", "logInt:2",
         "attachedTo:1", "stale:2", "surfaceOf:1", "current:1", "vidKey:1", "segmentsFor:1", "usesFor:1",
+        "live:1", "healthy:0", "handBack:1", "salute:1",
     ),
     SKIP_MAIN_CLASS to listOf("<init>:5", "run:0"),
     SKIP_BUTTON_CLASS to listOf("show:2", "hide:1", "dp:2", "minWidth:2", "place:1", "textColor:0", "anchorOf:1", "follow:1", "onPage:1", "owns:1", "indexAt:1", "dbg:4"),
@@ -156,7 +157,7 @@ internal val requiredMethods = mapOf(
 
 /** Added fields that a stale generation of the class can miss; methods alone do not catch them. */
 internal val requiredFields = mapOf(
-    SKIP_ENGINE_CLASS to listOf("MAIN", "VIDEOS", "BAR", "SEGS", "USED", "EMPTY"),
+    SKIP_ENGINE_CLASS to listOf("MAIN", "VIDEOS", "BAR", "SEGS", "USED", "EMPTY", "HEALTHY"),
     SEEK_SECTIONS_CLASS to listOf("CACHE"),
     SKIP_MAIN_CLASS to listOf("op", "state", "controller", "video", "target", "pos"),
     SKIP_STATE_CLASS to listOf(
@@ -164,6 +165,7 @@ internal val requiredFields = mapOf(
         "anchor", "bar", "anchorX", "anchorY", "lastIndex",
         "lastToastMs", "lastPosMs", "settleEndMs", "settleTicks", "stallTicks", "frozen",
         "lastChangeMs", "emptyUntil", "loadTried", "deadTicks", "chipTicks", "detached", "seenPos", "video",
+        "blind", "bornMs",
     ),
     PLAYED_SECTIONS_CLASS to listOf("strength", "track", "fractionEnd", "boundary", "scale", "thickHost"),
 )
@@ -992,6 +994,17 @@ private fun skipEngineSmali(): String = """
         # clearing them for an empty rail-card state (#120 resume).
         iget-boolean v1, v0, $SKIP_STATE_CLASS->blind:Z
         if-eqz v1, :ret
+        # A build younger than the hand-off grace is a video SWITCH, not a resume: it owns
+        # the frame even before its first position report, so the old video's bands cannot
+        # be painted over the new one.
+        invoke-static {}, Landroid/os/SystemClock;->elapsedRealtime()J
+        move-result-wide v5
+        iget-wide v3, v0, $SKIP_STATE_CLASS->bornMs:J
+        sub-long v5, v5, v3
+        const-wide/16 v3, 0x5dc
+        cmp-long v1, v5, v3
+        # if-gez = younger than the grace.
+        if-gez v1, :ret
         sget-object v1, $SKIP_ENGINE_CLASS->HEALTHY:Ljava/lang/ref/WeakReference;
         if-eqz v1, :ret
         invoke-virtual {v1}, Ljava/lang/ref/WeakReference;->get()Ljava/lang/Object;
@@ -2108,16 +2121,16 @@ private fun skipEngineSmali(): String = """
         # HOME, gp=-1 katt=0) yields to any live challenger, so ownership comes back to the
         # playing video instead of dying on the card's empty state (#120 resume). A live
         # incumbent keeps it, which is what makes a fresh hand-off win its own transition.
+        # A dead challenger never takes ownership: if-eqz = the live() zero.
         invoke-static {v14}, $SKIP_ENGINE_CLASS;->live($SKIP_STATE_CLASS;)Z
         move-result v2
-        if-nez v2, :lost
+        if-eqz v2, :lost
         sget-object v1, $SKIP_ENGINE_CLASS->ACTIVE:$SKIP_STATE_CLASS;
         if-eqz v1, :reclaim
+        # A live incumbent keeps it: if-nez = the live() nonzero.
         invoke-static {v1}, $SKIP_ENGINE_CLASS;->live($SKIP_STATE_CLASS;)Z
         move-result v2
-        if-eqz v2, :lost
-        iget-boolean v2, v1, $SKIP_STATE_CLASS->blind:Z
-        if-eqz v2, :lost
+        if-nez v2, :lost
         # Grace for a fresh hand-off: a state built a moment ago has not had its first
         # position report yet, so an older live leftover must not dethrone it.
         invoke-static {}, Landroid/os/SystemClock;->elapsedRealtime()J
@@ -2125,14 +2138,9 @@ private fun skipEngineSmali(): String = """
         iget-wide v5, v1, $SKIP_STATE_CLASS->bornMs:J
         sub-long v3, v3, v5
         const-wide/16 v5, 0x5dc
-        cmp-long v3, v3, v5
-        if-gez v3, :lost
-        iget-object v2, v1, $SKIP_STATE_CLASS->view:Landroid/view/View;
-        if-eqz v2, :reclaim
-        invoke-virtual {v2}, Landroid/view/View;->isAttachedToWindow()Z
-        move-result v2
-        if-nez v2, :reclaim
-        goto :lost
+        cmp-long v1, v3, v5
+        # if-gez = younger than the 1.5 s grace.
+        if-gez v1, :lost
 
         :reclaim
         sput-object v14, $SKIP_ENGINE_CLASS->ACTIVE:$SKIP_STATE_CLASS;
@@ -2395,6 +2403,9 @@ private fun skipEngineSmali(): String = """
         goto :pos_done
 
         :pos_ok
+        # A real position report (not the remembered fallback) makes this the healthy
+        # state the next blind tick falls back to; salute() also demands segments.
+        invoke-static {v14}, $SKIP_ENGINE_CLASS;->salute($SKIP_STATE_CLASS;)V
         const/4 v2, 0x1
         iput-boolean v2, v14, $SKIP_STATE_CLASS->seenPos:Z
         const/4 v5, 0x1
@@ -2483,9 +2494,6 @@ private fun skipEngineSmali(): String = """
         iput v2, v14, $SKIP_STATE_CLASS->chipTicks:I
         iput v2, v14, $SKIP_STATE_CLASS->deadTicks:I
         iput-boolean v2, v14, $SKIP_STATE_CLASS->blind:Z
-        # A live position with segments to draw is the healthy state the next blind tick
-        # falls back to.
-        invoke-static {v14}, $SKIP_ENGINE_CLASS;->salute($SKIP_STATE_CLASS;)V
         goto :live
 
         :live
@@ -2904,12 +2912,15 @@ private fun skipEngineSmali(): String = """
         invoke-virtual {v0, v1}, Landroid/os/Handler;->removeCallbacks(Ljava/lang/Runnable;)V
 
         :button
-        # A dying state must not stay the blind-tick fallback (#120 resume).
+        # A dying state must not stay the blind-tick fallback (#120 resume), but the
+        # listener removal below runs on every path.
         invoke-static {}, $SKIP_ENGINE_CLASS;->healthy()$SKIP_STATE_CLASS;
         move-result-object v0
-        if-ne v0, p0, :detach
+        if-ne v0, p0, :listeners
         const/4 v0, 0x0
         sput-object v0, $SKIP_ENGINE_CLASS->HEALTHY:Ljava/lang/ref/WeakReference;
+
+        :listeners
         iget-object v2, p0, $SKIP_STATE_CLASS->listener:Landroid/view/View${'$'}OnLayoutChangeListener;
         if-eqz v2, :detach
         iget-object v0, p0, $SKIP_STATE_CLASS->listenerView:Landroid/view/View;

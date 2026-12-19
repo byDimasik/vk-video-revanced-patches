@@ -944,12 +944,15 @@ class E2eStructuralInvariantsTest {
         assertTrue(cur in 0 until reclaim.range.first, "the reclaim path sits before the ownership gate")
         assertTrue(reclaim.range.first < lost, "the reclaim label does not precede :lost")
         val block = tick.substring(cur, lost)
-        // The challenger must be live, and the incumbent's blind flag decides.
-        assertTrue(block.contains(smali("$SKIP_ENGINE_CLASS;->live(")), "the challenger is not gated on being live")
-        assertTrue(block.contains(smali("$SKIP_STATE_CLASS->blind:Z")), "the incumbent's blind flag is never read")
-        assertTrue(block.contains("iget-boolean"), "the blind flag is read with a generic iget")
-        assertTrue(block.contains(smali("$SKIP_STATE_CLASS->view:Landroid/view/View;")), "the incumbent's surface is never probed")
-        assertTrue(block.contains("->isAttachedToWindow()Z"), "an attached incumbent is not exempt")
+        val steps = Regex("""(?:invoke-static \{v14\}, \S+;->live\(|sget-object v\d+, \S+;->ACTIVE:|invoke-static \{v\d+\}, \S+;->live\(|->bornMs:J|if-\w+ v\d+, :reclaim)""")
+            .findAll(block).map { it.value }.toList()
+        // A dead challenger loses; a live one wins from a null or dead ACTIVE; a live
+        // incumbent loses only to a build older than the grace.
+        assertTrue(steps.size >= 5, "the reclaim decision lost a step: $steps")
+        assertTrue(Regex("""invoke-static \{v14\}, \S+;->live\(\S+\)Z\s+move-result v\d+\s+if-eqz v\d+, :lost""").containsMatchIn(block), "a dead challenger still takes ownership")
+        assertTrue(Regex("""sget-object v\d+, \S+;->ACTIVE:\S+\s+if-eqz v\d+, :reclaim""").containsMatchIn(block), "a null ACTIVE is not reclaimed from")
+        assertTrue(Regex("""invoke-static \{v\d+\}, \S+;->live\(\S+\)Z\s+move-result v\d+\s+if-nez v\d+, :lost""").containsMatchIn(block), "a live incumbent no longer keeps ownership")
+        assertTrue(Regex("""sub-long v\d+, v\d+, v\d+[\s\S]*?cmp-long v\d+, v\d+, v\d+[\s\S]*?if-gez v\d+, :lost""").containsMatchIn(block), "the fresh hand-off grace is gone or inverted")
         // The reclaim arm must publish the challenger before the kill path.
         val untilLate = tick.substring(reclaim.range.first, lost)
         assertTrue(untilLate.contains(smali("$SKIP_ENGINE_CLASS->ACTIVE:$SKIP_STATE_CLASS")), "reclaim does not republish ACTIVE")
@@ -967,12 +970,27 @@ class E2eStructuralInvariantsTest {
         val liveLabel = Regex("(?m)^\\s*:live\\s*$").find(tick)!!.range.first
         assertTrue(liveLabel > gate, "the live label is not after the gate")
         assertTrue(
-            tick.substring(gate, liveLabel).contains(smali("$SKIP_ENGINE_CLASS;->salute(")),
-            "a live tick does not offer itself as the healthy state",
-        )
-        assertTrue(
             tick.substring(gate, liveLabel).contains(smali("iput-boolean")),
             "a live tick does not clear the blind flag",
+        )
+        // HEALTHY is offered on the real-position path only, never on the remembered fallback.
+        val ok = Regex("(?m)^\\s*:pos_ok\\s*$").find(tick)!!.range.first
+        val fallback = Regex("(?m)^\\s*:fallback\\s*$").find(tick)!!.range.first
+        val salute = tick.indexOf(smali("$SKIP_ENGINE_CLASS;->salute("))
+        assertTrue(salute > ok && ok > fallback, "salute still records the remembered-position fallback")
+    }
+
+    @Test
+    fun `a fresh build is a switch, so active keeps it over the healthy state`() {
+        val active = method(SKIP_ENGINE_CLASS, ".method public static active", "active()")
+        val blind = active.indexOf(smali("$SKIP_STATE_CLASS->blind:Z"))
+        val grace = active.indexOf("->bornMs:J")
+        val healthy = active.indexOf(smali("$SKIP_ENGINE_CLASS->HEALTHY:"))
+        assertTrue(grace > blind, "the hand-off grace is checked before the blind flag")
+        assertTrue(healthy > grace, "the fallback runs before the grace")
+        assertTrue(
+            Regex("""cmp-long v\d+, v\d+, v\d+[\s\S]*?if-gez v\d+, :ret""").containsMatchIn(active),
+            "the grace polarity is gone or inverted",
         )
     }
 
@@ -996,6 +1014,14 @@ class E2eStructuralInvariantsTest {
         val healthy = stop.indexOf(smali("$SKIP_ENGINE_CLASS->HEALTHY:"))
         assertTrue(healthy > 0, "stop leaves a dead state as the healthy fallback")
         assertTrue(stop.contains("sput-object"), "the healthy pointer is never dropped")
+        // The pointer clear must branch onto a label that still runs the listener removal.
+        val listeners = Regex("(?m)^\\s*:listeners\\s*$").find(stop)!!.range.first
+        val guard = stop.lastIndexOf(":listeners", listeners - 1)
+        assertTrue(guard in 0 until listeners, "the HEALTHY guard jumps over the listener removal")
+        assertTrue(
+            stop.substring(listeners).contains(smali("$SKIP_STATE_CLASS->listener:")),
+            "the :listeners label does not reach the removal",
+        )
         assertTrue(stop.indexOf("removeCallbacks") < healthy, "the pointer is dropped before the ticker stops")
     }
 }

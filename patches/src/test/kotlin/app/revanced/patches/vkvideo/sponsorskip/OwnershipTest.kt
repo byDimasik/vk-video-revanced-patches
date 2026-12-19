@@ -13,7 +13,7 @@ import org.junit.jupiter.api.Test
 private object Ownership {
     data class View(val attached: Boolean, val id: Int)
 
-    data class State(val controller: Any = Any(), var view: View? = null, var position: Long = -1L, var blind: Boolean = false)
+    data class State(val controller: Any = Any(), var view: View? = null, var position: Long = -1L, var blind: Boolean = false, var bornMs: Long = 0L)
 
     /** The #120 resume rule: a blind ACTIVE yields to a live challenger, a live one keeps it. */
     private fun live(state: State?): Boolean =
@@ -22,11 +22,18 @@ private object Ownership {
     class World {
         var active: State? = null
 
+        /** Wall clock; build() stamps the state, tests advance it past the grace. */
+        var now = 10_000L
+
+        /** A state younger than this cannot be dethroned (a fresh hand-off). */
+        val grace = 1_500L
+
         /** Controllers with a state still published in the engine MAP. */
         val published = mutableSetOf<Any>()
 
         /** onVideoChanged -> put(): the new build becomes the active state. */
         fun build(state: State, view: View?) {
+            state.bornMs = now
             state.view = view
             active = state
             published += state.controller
@@ -59,10 +66,10 @@ private object Ownership {
         }
 
         /**
-         * tick(): the ownership decision once current() said no. A blind ACTIVE (no position,
-         * no attached surface — a rail-card controller after HOME) hands ownership to any
-         * live challenger; a live incumbent keeps it, so a fresh hand-off wins its own
-         * transition.
+         * tick(): the ownership decision once current() said no. A dead ACTIVE (no position,
+         * no attached surface — a rail-card controller after HOME) hands ownership to a live
+         * challenger; a live incumbent keeps it, and a build younger than the grace wins its
+         * own transition.
          */
         fun claim(state: State): Boolean {
             if (active === state) return true
@@ -72,8 +79,7 @@ private object Ownership {
                 active = state
                 return true
             }
-            if (owner.blind) return false
-            if (owner.view?.attached == true) return false
+            if (now - owner.bornMs < grace) return false
             active = state
             return true
         }
