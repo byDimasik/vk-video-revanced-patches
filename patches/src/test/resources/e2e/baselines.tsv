@@ -1,0 +1,13 @@
+# Supported-APK baselines for the real-APK reference layer (#114 Phase 3).
+# version<TAB>sha256<TAB>cache file name<TAB>role
+#
+# primary = the base the patches are built for (version.mk pin); every reference
+# test runs against it and a missing/mismatched file fails a strict run.
+# compat  = the previous base the repo still claims support for; the same tests
+# run against it so anchor drift surfaces at PR time instead of at release time.
+#
+# The APKs themselves are ~150 MB and stay out of git (`.cache/`): drop the
+# exact bytes named below in place, or let scripts/fetch-apk.sh pull the primary.
+# Re-pin: update the sha256 after a deliberate re-pull, never to silence a failure.
+2.0	da4305e646036ae881c62052b0fe8e8292e72a6be2fbc47492711e2845153963	vkvideo-2.0.apk	primary
+1.171	ada6b5b9d4b0f943e61b4bd584f1bd95310a0e58d03a21e2fdc1db82f54409c2	vkvideo-1.171.apk	compat

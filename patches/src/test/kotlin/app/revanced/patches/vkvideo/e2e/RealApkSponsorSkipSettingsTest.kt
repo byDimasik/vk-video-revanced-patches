@@ -18,6 +18,7 @@ import app.revanced.patches.vkvideo.sponsorskip.sponsorSkipPatch
 import app.revanced.patches.vkvideo.util.PatchTestUtil.applyPatches
 import app.revanced.patches.vkvideo.util.PatchTestUtil.getMethod
 import app.revanced.patches.vkvideo.util.PatchTestUtil.initializeCache
+import app.revanced.patches.vkvideo.util.PatchTestUtil.resetFingerprintMatches
 import app.revanced.patches.vkvideo.util.PatchTestUtil.matchOrNull
 import com.android.tools.smali.dexlib2.DexFileFactory
 import com.android.tools.smali.dexlib2.Opcodes
@@ -28,6 +29,8 @@ import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.MethodSource
 import java.io.File
 import java.nio.file.Files
 
@@ -38,25 +41,16 @@ import java.nio.file.Files
  */
 class RealApkSponsorSkipSettingsTest {
 
-    private fun findApkFile(): File? {
-        val candidateDirs = listOf(File(".cache"), File("/app/.cache"), File("../.cache"))
-        return candidateDirs.asSequence()
-            .filter { it.isDirectory }
-            .flatMap { it.listFiles { f -> f.isFile && f.name.matches(Regex("vkvideo-\\d+\\.\\d+(-\\d+)?\\.apk")) }?.asSequence() ?: emptySequence() }
-            .maxByOrNull { it.lastModified() }
+    companion object {
+        @JvmStatic
+        fun baselines(): List<Baseline> = Baselines.present("RealApkSponsorSkipSettingsTest")
     }
 
-    @Test
-    fun testSponsorSkipSettingsOnRealApk() {
-        val apkFile = findApkFile()
-        val isStrictE2e = System.getProperty("vkvideo.e2e") == "true" || System.getenv("VKVIDEO_E2E") == "true"
-        if (isStrictE2e) {
-            check(apkFile != null && apkFile.exists()) { "VK Video target APK snapshot not found in .cache" }
-        } else {
-            assumeTrue(apkFile != null && apkFile.exists(), "Skipping: APK snapshot not found in .cache")
-        }
-
-        val realApk = apkFile!!
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("baselines")
+    fun testSponsorSkipSettingsOnRealApk(baseline: Baseline) {
+        val realApk = baseline.file
+        resetFingerprintMatches()
         val patchedDir = Files.createTempDirectory("patched-sponsorskip-settings-test").toFile().apply { deleteOnExit() }
         val context = BytecodePatchContext::class.java
             .getDeclaredConstructor(File::class.java, File::class.java)
@@ -127,7 +121,7 @@ class RealApkSponsorSkipSettingsTest {
         assertResolves("Lpx1/a${'$'}h;", "<init>", listOf("Ljava/lang/CharSequence;"), "V")
 
         // The icon is a stock resource (public.xml).
-        assertEquals(0x7f082060, app.revanced.patches.vkvideo.sponsorskip.settings.ROOT_ROW_ICON_ID)
+        assertEquals(BaselinePins.ids(baseline).sponsorSkipIconId, app.revanced.patches.vkvideo.sponsorskip.settings.ROOT_ROW_ICON_ID)
 
         // All eight screen classes inject against the real app.
         val sources = settingsSources(

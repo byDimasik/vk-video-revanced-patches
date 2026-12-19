@@ -22,6 +22,7 @@ import app.revanced.patches.vkvideo.util.PatchTestUtil.execute
 import app.revanced.patches.vkvideo.util.PatchTestUtil.getInstructions
 import app.revanced.patches.vkvideo.util.PatchTestUtil.getMethod
 import app.revanced.patches.vkvideo.util.PatchTestUtil.initializeCache
+import app.revanced.patches.vkvideo.util.PatchTestUtil.resetFingerprintMatches
 import com.android.tools.smali.dexlib2.DexFileFactory
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.Opcodes
@@ -33,41 +34,23 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.MethodSource
 import java.io.File
 import java.nio.file.Files
 
 class RealApkSmokeTest {
 
-    private fun findApkFile(): File? {
-        val candidateDirs = listOf(
-            File(".cache"),
-            File("/app/.cache"),
-            File("../.cache")
-        )
-        // Version-agnostic: pick the newest vkvideo-<version>.apk snapshot in the cache.
-        return candidateDirs.asSequence()
-            .filter { it.isDirectory }
-            .flatMap { it.listFiles { f -> f.isFile && f.name.matches(Regex("vkvideo-\\d+\\.\\d+(-\\d+)?\\.apk")) }?.asSequence() ?: emptySequence() }
-            .maxByOrNull { it.lastModified() }
+    companion object {
+        @JvmStatic
+        fun baselines(): List<Baseline> = Baselines.present("RealApkSmokeTest")
     }
 
-    @Test
-    fun testPatchesOnRealApk() {
-        val apkFile = findApkFile()
-        val isStrictE2e = System.getProperty("vkvideo.e2e") == "true" || System.getenv("VKVIDEO_E2E") == "true"
-
-        if (isStrictE2e) {
-            check(apkFile != null && apkFile.exists()) {
-                "VK Video target APK snapshot (vkvideo-*.apk) not found in .cache"
-            }
-        } else {
-            assumeTrue(
-                apkFile != null && apkFile.exists(),
-                "Skipping RealApkSmokeTest: VK Video target APK snapshot (vkvideo-*.apk) not found in .cache"
-            )
-        }
-
-        val realApk = apkFile!!
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("baselines")
+    fun testPatchesOnRealApk(baseline: Baseline) {
+        val realApk = baseline.file
+        resetFingerprintMatches()
         val tempPatchedDir = Files.createTempDirectory("patched-apk-test").toFile().apply { deleteOnExit() }
 
         val bytecodeConstructor = BytecodePatchContext::class.java.getDeclaredConstructor(File::class.java, File::class.java)

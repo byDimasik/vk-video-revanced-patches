@@ -86,3 +86,28 @@ report. Run it before any upgrade porting; see its README for the status rules.
 `make probe APK=<base.apk>` (or `make probe` to dry-run).
 
 The Pixel is never touched unless `E2E_SERIAL` names it.
+
+## Baselines and the audit gate (post-2.0 hardening)
+
+- **Two pinned baselines.** `patches/src/test/resources/e2e/baselines.tsv` names the primary
+  base (the `version.mk` pin) and the previous base the repo still supports, each with its
+  sha256. The real-APK tests run once per baseline; a file whose bytes no longer match its
+  pin fails instead of silently re-pointing every anchor. Version-specific pins (resource
+  ids, ctor shapes, drawable families) live in `BaselinePins`, not in the test bodies.
+  The APKs stay in `.cache/` (untracked, ~150 MB) — a strict run fails when one is absent.
+- **`make test-audit` is a required check** (`smali-audit` job): the opcode, register-type,
+  polarity and structural-invariant classes run on their own so a regression names the audit
+  in the check list. They caught three bugs the functional suites stayed green through.
+- **The CLI run is strict.** `scripts/run-cli-strict.sh` fails on any `SEVERE:` line; the
+  `deterministic-e2e` job patches the fetched base with it, because `revanced-cli` exits 0
+  on failed patches.
+
+### Two 2.0 builds, and slot pins
+
+The 2.0 device pull and the mirror 2.0 rebuild obfuscate differently (`is7/*` vs
+`gs7/*`), so a fixed template name can be absent from a same-version APK. Types no
+rule can place carry an explicit ordered slot list in
+`patches/src/main/resources/vkvideo/type-pins.tsv`; the first candidate present
+wins and the file records every known layout. Add a candidate when a new build
+family appears, and re-verify with
+`./scripts/run-cli-strict.sh … <that build>` before trusting it.

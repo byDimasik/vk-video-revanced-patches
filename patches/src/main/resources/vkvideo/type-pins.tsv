@@ -1,0 +1,17 @@
+# Slot pins for template types that no name/shape rule can place (#114 Phase 3).
+#
+# `<descriptor as the template names it>` <TAB> `<candidate>,<candidate>,...`
+# Candidates are tried in order and the first one present in the APK being patched
+# wins; a pin is only consulted when the template's own descriptor is absent, so
+# the 2.0 device pull keeps following the template unchanged. Re-pin on every
+# upgrade that moves these classes and drop candidates for bases no longer
+# supported.
+#
+# PlayedSections' drawable family: the template only names the types
+# (instance-of / const-class), never a member on them, so coverage-by-simple-name
+# alone is ambiguous across thousands of packages (and its package *moves*).
+# Known layouts: device-pull 2.0 `is7/b|c|e`, mirror 2.0 `gs7/b|d|g`,
+# 1.171 `np7/b|c|e`.
+Lis7/b;	Lgs7/b;,Lnp7/b;
+Lis7/c;	Lgs7/d;,Lnp7/c;
+Lis7/e;	Lgs7/g;,Lnp7/e;

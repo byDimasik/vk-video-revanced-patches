@@ -17,9 +17,14 @@ import java.io.File
 import java.nio.file.Files
 
 object PatchTestUtil {
-    fun createBytecodeContext(vararg smaliSources: String): BytecodePatchContext {
-        // Fingerprint matches are cached per-instance objects; reset them so each
-        // fresh context re-matches instead of observing an earlier context's match.
+    /**
+     * Fingerprint matches are cached per-instance objects; reset them so each fresh
+     * context re-matches instead of observing an earlier context's match. Real-APK
+     * tests must call this too: the dual-baseline layer runs one class once per
+     * pinned APK, and without a reset the second run resolves against the first
+     * APK's matches.
+     */
+    fun resetFingerprintMatches() {
         listOf(
             profileMenuItemsFingerprint,
             app.revanced.patches.vkvideo.settings.signOutRowFingerprint,
@@ -46,6 +51,10 @@ object PatchTestUtil {
             app.revanced.patches.vkvideo.sponsorskip.sponsorSkipSectionListFingerprint,
             app.revanced.patches.vkvideo.sponsorskip.settings.rootContentFingerprint,
         ).forEach { fingerprintMatchField.set(it, null) }
+    }
+
+    fun createBytecodeContext(vararg smaliSources: String): BytecodePatchContext {
+        resetFingerprintMatches()
         val tempApk = Files.createTempFile("test-app", ".apk").toFile().apply { deleteOnExit() }
         val tempPatchedDir = Files.createTempDirectory("test-patched").toFile().apply { deleteOnExit() }
 

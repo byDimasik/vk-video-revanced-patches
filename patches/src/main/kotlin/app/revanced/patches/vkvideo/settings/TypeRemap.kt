@@ -81,6 +81,24 @@ internal fun packageContents(context: BytecodePatchContext): Map<String, Set<Str
     return contents.also { packageIndex[context] = size to it }
 }
 
+/**
+ * How many of [simples] in [pkg] extend a framework type.
+ *
+ * The discriminator for groups that are *only* type references (no member refs to
+ * score). A letter-named package that merely happens to own `b`, `c`, `e` has
+ * POJOs there — `Object`, or a shared app base — while the real family extends
+ * framework types (`Drawable`, `View`): abstraction over names, not coincidence.
+ */
+internal fun packageSubstance(context: BytecodePatchContext, pkg: String, simples: Collection<String>): Int {
+    val defs = classDefsByType(context)
+    return simples.count { simple ->
+        val superclass = defs[pkg + simple]?.superclass?.toString() ?: return@count false
+        superclass != "Ljava/lang/Object;" && isAppOwned(superclass).not()
+    }
+}
+
+private data class Quad(val pkg: String, val exact: Int, val substance: Int, val size: Int)
+
 private val callSiteCounts = WeakHashMap<BytecodePatchContext, MutableMap<String, Int>>()
 
 /**
@@ -263,22 +281,36 @@ internal fun remapAppTypes(context: BytecodePatchContext, source: String): Strin
         // Among equally-covering packages only the right one resolves the template's
         // exact member shapes; the tie-break is the package closest in size, because an
         // obfuscated app package is small while a framework-ish one spans hundreds.
-        val target = candidates
+        val scored = candidates
             .map { (pkg, names) ->
                 val exact = group.count { ref ->
                     val def = classDef(pkg + ref.owner.substringAfterLast('/')) ?: return@count false
-                    def.methods.any { method ->
+                    // A bare type reference (empty member name) scores on the class
+                    // existing: there is no member shape to compare, and scoring it 0
+                    // sent whole `is7/*`-type groups to the size tie-break.
+                    ref.name.isEmpty() || def.methods.any { method ->
                         method.name == ref.name && method.parameterTypes.size == ref.params.size &&
                             method.parameterTypes.zip(ref.params).all { (actual, old) -> actual.toString() == old }
                     }
                 }
-                Triple(pkg, exact, names.size)
+                val substance = packageSubstance(context, pkg, wanted)
+                Quad(pkg, exact, substance, names.size)
             }
-            .sortedWith(compareByDescending<Triple<String, Int, Int>> { it.second }.thenBy { it.third })
-            .firstOrNull()
-            ?: return@forEach
-        val targetNames = contents.getValue(target.first)
-        wanted.filter { it in targetNames }.forEach { simple -> map(from + simple, target.first + simple) }
+            .sortedWith(
+                compareByDescending<Quad> { it.exact }
+                    .thenByDescending { it.substance }
+                    .thenBy { it.size },
+            )
+        val best = scored.firstOrNull() ?: return@forEach
+        // Equal evidence on every key is not evidence; leave the group unmapped.
+        if (scored.size > 1 && scored[1].exact == best.exact && scored[1].substance == best.substance &&
+            scored[1].size == best.size
+        ) {
+            return@forEach
+        }
+        val target = best
+        val targetNames = contents.getValue(target.pkg)
+        wanted.filter { it in targetNames }.forEach { simple -> map(from + simple, target.pkg + simple) }
     }
 
     // 3. Refs that came along with the owner move still need their member signature.

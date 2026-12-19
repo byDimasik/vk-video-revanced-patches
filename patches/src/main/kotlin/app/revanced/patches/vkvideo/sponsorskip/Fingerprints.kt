@@ -180,13 +180,15 @@ val sponsorSkipViewSetupFingerprint = fingerprint {
 /** The feed/catalog preview attach. */
 val sponsorSkipHolderFingerprint = fingerprint {
     returns("V")
-    parameters(
-        VIDEO_TEXTURE_VIEW_TYPE,
-        "Lcom/vk/libvideo/autoplay/b;",
-        "Landroidx/recyclerview/widget/RecyclerView\$c0;",
-    )
+    // The middle parameter is an obfuscated app class whose name moves between
+    // versions (`autoplay/b` in 2.0, `autoplay/a` in 1.171), so the shape below
+    // pins the two meaningful ends instead of the whole list.
     custom { method, classDef ->
+        val params = method.parameterTypes.map { it.toString() }
         classDef.interfaces.contains(api().controller) &&
+            params.size == 3 &&
+            params[0] == VIDEO_TEXTURE_VIEW_TYPE &&
+            params[2] == "Landroidx/recyclerview/widget/RecyclerView\$c0;" &&
             method.implementation?.registerCount == 7 &&
             method.implementation?.instructions?.firstOrNull()?.opcode == Opcode.IGET_OBJECT
     }
