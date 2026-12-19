@@ -9,6 +9,7 @@ import app.revanced.patches.vkvideo.util.PatchTestUtil.applyPatches
 import app.revanced.patches.vkvideo.util.PatchTestUtil.getInstructions
 import app.revanced.patches.vkvideo.util.PatchTestUtil.getMethod
 import app.revanced.patches.vkvideo.util.PatchTestUtil.initializeCache
+import app.revanced.patches.vkvideo.util.PatchTestUtil.resetFingerprintMatches
 import app.revanced.patches.vkvideo.util.PatchTestUtil.matchOrNull
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction
@@ -19,41 +20,23 @@ import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.MethodSource
 import java.io.File
 import java.nio.file.Files
 
 class RealApkSettingsEntryTest {
 
-    private fun findApkFile(): File? {
-        val candidateDirs = listOf(
-            File(".cache"),
-            File("/app/.cache"),
-            File("../.cache")
-        )
-        // Version-agnostic: pick the newest vkvideo-<version>.apk snapshot in the cache.
-        return candidateDirs.asSequence()
-            .filter { it.isDirectory }
-            .flatMap { it.listFiles { f -> f.isFile && f.name.matches(Regex("vkvideo-\\d+\\.\\d+(-\\d+)?\\.apk")) }?.asSequence() ?: emptySequence() }
-            .maxByOrNull { it.lastModified() }
+    companion object {
+        @JvmStatic
+        fun baselines(): List<Baseline> = Baselines.present("RealApkSettingsEntryTest")
     }
 
-    @Test
-    fun testSettingsEntryOnRealApk() {
-        val apkFile = findApkFile()
-        val isStrictE2e = System.getProperty("vkvideo.e2e") == "true" || System.getenv("VKVIDEO_E2E") == "true"
-
-        if (isStrictE2e) {
-            check(apkFile != null && apkFile.exists()) {
-                "VK Video target APK snapshot (vkvideo-*.apk) not found in .cache"
-            }
-        } else {
-            assumeTrue(
-                apkFile != null && apkFile.exists(),
-                "Skipping RealApkSettingsEntryTest: VK Video target APK snapshot not found in .cache"
-            )
-        }
-
-        val realApk = apkFile!!
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("baselines")
+    fun testSettingsEntryOnRealApk(baseline: Baseline) {
+        val realApk = baseline.file
+        resetFingerprintMatches()
         val patchedDir = Files.createTempDirectory("patched-settings-test").toFile().apply { deleteOnExit() }
 
         val constructor = BytecodePatchContext::class.java.getDeclaredConstructor(File::class.java, File::class.java)
@@ -98,16 +81,38 @@ class RealApkSettingsEntryTest {
         val entry = context.classDefs.first { it.type == ADS_SETTINGS_CLASS }
             .methods.first { it.name == "addMenuEntry" }
             .implementation!!.instructions.toList()
-        val itemCtor = entry.mapNotNull { (it as? ReferenceInstruction)?.reference as? MethodReference }
-            .first { it.name == "<init>" && it.parameterTypes.size == 4 }
+        val itemCtorIndex = entry.indexOfFirst {
+            ((it as? ReferenceInstruction)?.reference as? MethodReference)
+                ?.let { ref -> ref.name == "<init>" && ref.parameterTypes.size == 4 } == true
+        }
+        val itemCtor = (entry[itemCtorIndex] as ReferenceInstruction).reference as MethodReference
         assertEquals(
-            listOf("Ljava/lang/String;", "I", "Z", "Lkotlin/jvm/functions/Function1;"),
+            BaselinePins.menuEntryCtor(baseline),
             itemCtor.parameterTypes.map { it.toString() },
         )
         assertTrue(
             context.classDefs.first { it.type == itemCtor.definingClass }
                 .methods.any { it.name == "<init>" && it.parameterTypes.toList() == itemCtor.parameterTypes.toList() },
-            "the String-title ctor must exist on the item class",
+            "the expected ctor must exist on the item class",
         )
+
+        // Descriptor alone is not enough: the operands must sit in the slots the
+        // constructor declares, or ART rejects the class (VerifyError). The title
+        // literal has to feed the String parameter — whichever index that is.
+        val titleRegister = entry.indexOfFirst { instruction ->
+            instruction.opcode == Opcode.CONST_STRING &&
+                (instruction as com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction)
+                    .reference.toString() == "ReVanced"
+        }
+        assertTrue(titleRegister >= 0, "the injected row lost its title literal")
+        val titleSlot = titleRegister.let {
+            (entry[it] as com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction).registerA
+        }
+        val invoke = entry[itemCtorIndex] as FiveRegisterInstruction
+        // registerC is the receiver; parameter i is operand i+1.
+        val operands = listOf(invoke.registerC, invoke.registerD, invoke.registerE, invoke.registerF, invoke.registerG)
+        val stringIndex = itemCtor.parameterTypes.indexOf("Ljava/lang/String;")
+        assertTrue(stringIndex >= 0, "the title ctor must take a String")
+        assertEquals(titleSlot, operands[stringIndex + 1], "the title literal must feed the String parameter")
     }
 }

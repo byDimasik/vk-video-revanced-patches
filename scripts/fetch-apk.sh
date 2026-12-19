@@ -15,6 +15,7 @@ import urllib.parse
 import zipfile
 import io
 import hashlib
+import time
 import subprocess
 import base64
 
@@ -23,6 +24,10 @@ CACHE_DIR = os.path.join(REPO_ROOT, ".cache")
 VERSION_MK = os.path.join(REPO_ROOT, "version.mk")
 
 os.makedirs(CACHE_DIR, exist_ok=True)
+
+# Per-candidate download budget; a mirror that cannot deliver in this window is
+# skipped instead of holding the gate.
+CANDIDATE_BUDGET_SECONDS = int(os.environ.get("FETCH_CANDIDATE_TIMEOUT", "240"))
 
 API_URL = "https://api.pureapk.com/m/v3/cms/app_version?hl=en-US&package_name=com.vk.vkvideo"
 HEADERS = {
@@ -89,6 +94,54 @@ def get_apk_badging(apk_path):
         pass
     return None, None, None
 
+def download_candidate(url, budget_seconds):
+    """Download one candidate with a wall-clock budget.
+
+    A socket timeout alone does not bound a 160 MB pull: a connection that keeps
+    trickling keeps resetting it, and one candidate then stalls the whole run (seen
+    in the PR-128 CI gate for 20+ minutes). Read in chunks and give up on the
+    candidate at the deadline so the next mirror gets its turn.
+    """
+    deadline = time.monotonic() + budget_seconds
+    chunks = []
+    req = urllib.request.Request(url, headers=HEADERS)
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        while True:
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"candidate exceeded its {budget_seconds}s budget")
+            chunk = resp.read(1 << 20)
+            if not chunk:
+                break
+            chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def parse_version_from_url(download_url):
+    """Best-effort version hints carried by a pureapk download URL."""
+    version_str, version_code_str = None, None
+    parsed_url = urllib.parse.urlparse(download_url)
+    query_params = urllib.parse.parse_qs(parsed_url.query)
+    c_param = query_params.get("c", [""])[0]
+    fn_param = query_params.get("_fn", [""])[0]
+
+    if "|" in c_param:
+        parts = c_param.split("|")
+        b64_part = re.sub(r"[^a-zA-Z0-9+/=]", "", parts[-1])
+        try:
+            decoded = base64.b64decode(b64_part + "==").decode("utf-8", errors="ignore")
+            vn_m = re.search(r"vn=([0-9]+\.[0-9]+(?:\.[0-9]+)?)", decoded)
+            vc_m = re.search(r"vc=([0-9]+)", decoded)
+            if vn_m: version_str = vn_m.group(1)
+            if vc_m: version_code_str = vc_m.group(1)
+        except Exception:
+            pass
+
+    if not version_str:
+        fn_m = re.search(r"v([0-9]+\.[0-9]+(?:\.[0-9]+)?)", fn_param)
+        if fn_m: version_str = fn_m.group(1)
+
+    return version_str, version_code_str
+
 # Parse API response with explicit timeout
 print("Querying APKPure API for com.vk.vkvideo...")
 req = urllib.request.Request(API_URL, headers=HEADERS)
@@ -107,28 +160,7 @@ if not matches:
 candidate_urls = [m.decode() for m in matches]
 
 download_url = candidate_urls[0]
-version_str, version_code_str = None, None
-
-parsed_url = urllib.parse.urlparse(download_url)
-query_params = urllib.parse.parse_qs(parsed_url.query)
-c_param = query_params.get("c", [""])[0]
-fn_param = query_params.get("_fn", [""])[0]
-
-if "|" in c_param:
-    parts = c_param.split("|")
-    b64_part = re.sub(r"[^a-zA-Z0-9+/=]", "", parts[-1])
-    try:
-        decoded = base64.b64decode(b64_part + "==").decode("utf-8", errors="ignore")
-        vn_m = re.search(r"vn=([0-9]+\.[0-9]+(?:\.[0-9]+)?)", decoded)
-        vc_m = re.search(r"vc=([0-9]+)", decoded)
-        if vn_m: version_str = vn_m.group(1)
-        if vc_m: version_code_str = vc_m.group(1)
-    except Exception:
-        pass
-
-if not version_str:
-    fn_m = re.search(r"v([0-9]+\.[0-9]+(?:\.[0-9]+)?)", fn_param)
-    if fn_m: version_str = fn_m.group(1)
+version_str, version_code_str = parse_version_from_url(download_url)
 
 recorded_vname, recorded_vcode, recorded_sha256 = parse_version_mk(VERSION_MK)
 
@@ -155,13 +187,35 @@ if version_str:
 successful_apk_bytes = None
 obtained_vname = None
 obtained_vcode = None
+matched_pin = False
+
+# The API returns several mirrors and they are not guaranteed to agree. Keep
+# walking the list instead of trusting [0]: a candidate with the right package
+# but the wrong version/SHA is logged and skipped, and the first candidate that
+# matches the version.mk pin exactly wins. `fallback` retains the first valid
+# com.vk.vkvideo candidate so the provenance/SHA error messages below can still
+# name what the mirrors actually served when nothing matches.
+fallback = None
+
+# The API lists every historical build (100+). Downloading them in order wastes
+# the budget on old versions, so candidates whose URL advertises the pinned
+# version go first and the rest stay as a fallback.
+def _prefers_pin(url):
+    announced, _ = parse_version_from_url(url)
+    return announced is not None and announced == recorded_vname
+
+preferred = [url for url in candidate_urls if _prefers_pin(url)]
+others = [url for url in candidate_urls if not _prefers_pin(url)]
+# Pinned-version mirrors first; then only the two newest other builds. Walking all
+# 127 (mostly historical) versions costs ~20 minutes for a result they cannot give:
+# they are not the pin.
+candidate_urls = preferred + others[:2]
 
 for idx, url in enumerate(candidate_urls):
     print(f"Attempting download candidate {idx+1}/{len(candidate_urls)}: {url[:80]}...")
-    dl_req = urllib.request.Request(url, headers=HEADERS)
+    candidate_version_str, candidate_version_code_str = parse_version_from_url(url)
     try:
-        with urllib.request.urlopen(dl_req, timeout=60) as dl_resp:
-            raw_payload = dl_resp.read()
+        raw_payload = download_candidate(url, CANDIDATE_BUDGET_SECONDS)
     except Exception as e:
         print(f"Failed download from {url[:50]}: {e}", file=sys.stderr)
         continue
@@ -208,7 +262,8 @@ for idx, url in enumerate(candidate_urls):
         f.write(extracted_bytes)
 
     pkg_name, badging_vname, badging_vcode = get_apk_badging(temp_apk_path)
-    os.remove(temp_apk_path)
+    if os.path.exists(temp_apk_path):
+        os.remove(temp_apk_path)
 
     if not pkg_name:
         print(f"Candidate {idx+1} could not read APK badging (aapt missing or invalid manifest). Skipping...", file=sys.stderr)
@@ -217,10 +272,44 @@ for idx, url in enumerate(candidate_urls):
         print(f"Candidate {idx+1} package name is '{pkg_name}', expected 'com.vk.vkvideo'. Skipping...", file=sys.stderr)
         continue
 
+    candidate_vname = badging_vname or candidate_version_str
+    candidate_vcode = badging_vcode or candidate_version_code_str
+    candidate_sha256 = hashlib.sha256(extracted_bytes).hexdigest()
+
+    if recorded_vname and candidate_vname != recorded_vname:
+        print(
+            f"Candidate {idx+1} is version {candidate_vname}, but version.mk pins "
+            f"{recorded_vname}. Skipping...",
+            file=sys.stderr,
+        )
+        if fallback is None:
+            fallback = (extracted_bytes, candidate_vname, candidate_vcode, candidate_sha256)
+        continue
+
+    if recorded_sha256 and candidate_sha256 != recorded_sha256:
+        print(
+            f"Candidate {idx+1} sha256 {candidate_sha256} does not match the recorded "
+            f"TARGET_SHA256 {recorded_sha256}. Skipping...",
+            file=sys.stderr,
+        )
+        if fallback is None:
+            fallback = (extracted_bytes, candidate_vname, candidate_vcode, candidate_sha256)
+        continue
+
     successful_apk_bytes = extracted_bytes
-    obtained_vname = badging_vname or version_str
-    obtained_vcode = badging_vcode or version_code_str
+    obtained_vname = candidate_vname
+    obtained_vcode = candidate_vcode
+    matched_pin = True
+    print(f"Candidate {idx+1} matches the version.mk pin (version {candidate_vname}, sha256 {candidate_sha256}).")
     break
+
+if not matched_pin:
+    if fallback is None:
+        print("Error: Failed to obtain a valid com.vk.vkvideo APK from API download candidates", file=sys.stderr)
+        sys.exit(1)
+    # Nothing matched: fall through with mirror bytes so the guards below can
+    # report the mismatch (and refuse to rewrite version.mk).
+    successful_apk_bytes, obtained_vname, obtained_vcode, _ = fallback
 
 if not successful_apk_bytes or not obtained_vname or not obtained_vcode:
     print("Error: Failed to obtain a valid com.vk.vkvideo APK from API download candidates", file=sys.stderr)
@@ -252,8 +341,20 @@ if recorded_vname and recorded_vname != obtained_vname:
     sys.exit(1)
 
 # Same version: the mirror bytes must match the recorded pin, or verification
-# downstream silently changes target.
+# downstream silently changes target. FETCH_ALLOW_MISMATCH=1 (the CI patch gate)
+# accepts them with a warning instead: that gate only needs a same-version base
+# to patch, and pinning it to device-pull bytes would fail on every mirror build.
 if recorded_sha256 and final_sha256 != recorded_sha256:
+    if os.environ.get("FETCH_ALLOW_MISMATCH") == "1":
+        print(
+            f"Warning: sha256 {final_sha256} differs from TARGET_SHA256 (device-pull pin) "
+            f"for {obtained_vname}; accepting mirror bytes (FETCH_ALLOW_MISMATCH=1)",
+            file=sys.stderr,
+        )
+        with open(target_apk_path, "wb") as f:
+            f.write(successful_apk_bytes)
+        print(f"Target APK saved (unpinned bytes): {target_apk_path}")
+        sys.exit(0)
     print(
         f"Error: downloaded APK sha256 {final_sha256} does not match the recorded "
         f"TARGET_SHA256 {recorded_sha256} for {obtained_vname}; keeping version.mk unchanged",
@@ -262,8 +363,9 @@ if recorded_sha256 and final_sha256 != recorded_sha256:
     sys.exit(1)
 
 # Only a download that passed both guards may land in the cache: the e2e
-# loaders take the newest .cache/vkvideo-*.apk by lastModified() and never
-# re-check TARGET_SHA256, so a rejected candidate must not replace a good file.
+# loaders resolve each APK by the filename and sha256 recorded in
+# e2e/baselines.tsv (Baselines.kt locate()/all()) without falling back to the
+# newest file by mtime, so a rejected candidate must not replace a good file.
 with open(target_apk_path, "wb") as f:
     f.write(successful_apk_bytes)
 print(f"Target APK saved: {target_apk_path}")

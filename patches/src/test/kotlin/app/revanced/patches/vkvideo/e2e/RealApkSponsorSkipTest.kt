@@ -22,6 +22,7 @@ import app.revanced.patches.vkvideo.util.PatchTestUtil.createBytecodeContext
 import app.revanced.patches.vkvideo.util.PatchTestUtil.getInstructions
 import app.revanced.patches.vkvideo.util.PatchTestUtil.getMethod
 import app.revanced.patches.vkvideo.util.PatchTestUtil.initializeCache
+import app.revanced.patches.vkvideo.util.PatchTestUtil.resetFingerprintMatches
 import app.revanced.patches.vkvideo.util.PatchTestUtil.matchOrNull
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
@@ -37,39 +38,25 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.MethodSource
 import org.opentest4j.AssertionFailedError
 import java.io.File
 import java.nio.file.Files
 
 class RealApkSponsorSkipTest {
 
-    private fun findApkFile(): File? {
-        val candidateDirs = listOf(
-            File(".cache"),
-            File("/app/.cache"),
-            File("../.cache"),
-        )
-        return candidateDirs.asSequence()
-            .filter { it.isDirectory }
-            .flatMap { it.listFiles { f -> f.isFile && f.name.matches(Regex("vkvideo-\\d+\\.\\d+(-\\d+)?\\.apk")) }?.asSequence() ?: emptySequence() }
-            .maxByOrNull { it.lastModified() }
+    companion object {
+        @JvmStatic
+        fun baselines(): List<Baseline> = Baselines.present("RealApkSponsorSkipTest")
     }
 
-    @Test
-    fun testHooksOnRealApk() {
-        val apkFile = findApkFile()
-        val isStrictE2e = System.getProperty("vkvideo.e2e") == "true" || System.getenv("VKVIDEO_E2E") == "true"
 
-        if (isStrictE2e) {
-            check(apkFile != null && apkFile.exists()) {
-                "VK Video target APK snapshot (vkvideo-*.apk) not found in .cache"
-            }
-        } else {
-            assumeTrue(
-                apkFile != null && apkFile.exists(),
-                "Skipping RealApkSponsorSkipTest: VK Video target APK snapshot not found in .cache",
-            )
-        }
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("baselines")
+    fun testHooksOnRealApk(baseline: Baseline) {
+        val apkFile = baseline.file
+        resetFingerprintMatches()
 
         val patchedDir = Files.createTempDirectory("patched-sponsorskip-test").toFile().apply { deleteOnExit() }
         val constructor = BytecodePatchContext::class.java.getDeclaredConstructor(File::class.java, File::class.java)
@@ -107,8 +94,8 @@ class RealApkSponsorSkipTest {
             .filter { it.definingClass == "Lcom/vk/dto/common/VideoFile;" }
             .map { it.name to it.returnType.toString() }
         assertTrue(
-            videoRefs.contains("Q0" to "Lcom/vk/dto/common/id/UserId;"),
-            "SkipEngine must call VideoFile.Q0()Lcom/vk/dto/common/id/UserId;, saw $videoRefs",
+            videoRefs.contains(BaselinePins.videoFileUserIdGetter(baseline) to "Lcom/vk/dto/common/id/UserId;"),
+            "SkipEngine must call VideoFile.${BaselinePins.videoFileUserIdGetter(baseline)}()Lcom/vk/dto/common/id/UserId;, saw $videoRefs",
         )
         assertTrue(videoRefs.none { it.first == "P0" }, "stale VideoFile.P0 reference survived the remap: $videoRefs")
         val checked = context.assertInjectedReferencesResolve()
@@ -146,21 +133,11 @@ class RealApkSponsorSkipTest {
         assertEquals(Opcode.RETURN_VOID, seekInstructions[seekAt + 1].opcode)
     }
 
-    @Test
-    fun testInjectedMainGuardOnRealApk() {
-        val apkFile = findApkFile()
-        val isStrictE2e = System.getProperty("vkvideo.e2e") == "true" || System.getenv("VKVIDEO_E2E") == "true"
-
-        if (isStrictE2e) {
-            check(apkFile != null && apkFile.exists()) {
-                "VK Video target APK snapshot (vkvideo-*.apk) not found in .cache"
-            }
-        } else {
-            assumeTrue(
-                apkFile != null && apkFile.exists(),
-                "Skipping RealApkSponsorSkipTest: VK Video target APK snapshot not found in .cache",
-            )
-        }
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("baselines")
+    fun testInjectedMainGuardOnRealApk(baseline: Baseline) {
+        val apkFile = baseline.file
+        resetFingerprintMatches()
 
         val patchedDir = Files.createTempDirectory("patched-main-guard-test").toFile().apply { deleteOnExit() }
         val constructor = BytecodePatchContext::class.java.getDeclaredConstructor(File::class.java, File::class.java)
@@ -242,21 +219,11 @@ class RealApkSponsorSkipTest {
         assertTrue(checked > 25, "reference sweep must still cover the injected engine, only $checked checked")
     }
 
-    @Test
-    fun testSeekbarSurfaceOnRealApk() {
-        val apkFile = findApkFile()
-        val isStrictE2e = System.getProperty("vkvideo.e2e") == "true" || System.getenv("VKVIDEO_E2E") == "true"
-
-        if (isStrictE2e) {
-            check(apkFile != null && apkFile.exists()) {
-                "VK Video target APK snapshot (vkvideo-*.apk) not found in .cache"
-            }
-        } else {
-            assumeTrue(
-                apkFile != null && apkFile.exists(),
-                "Skipping RealApkSponsorSkipTest: VK Video target APK snapshot not found in .cache",
-            )
-        }
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("baselines")
+    fun testSeekbarSurfaceOnRealApk(baseline: Baseline) {
+        val apkFile = baseline.file
+        resetFingerprintMatches()
 
         val patchedDir = Files.createTempDirectory("patched-seekbar-test").toFile().apply { deleteOnExit() }
         val constructor = BytecodePatchContext::class.java.getDeclaredConstructor(File::class.java, File::class.java)
@@ -299,29 +266,20 @@ class RealApkSponsorSkipTest {
                 .filter { it.name.startsWith("res/layout/") && it.name.endsWith(".xml") }
                 .map { zip.getInputStream(it).readBytes() }
                 .toList()
-            listOf(SEEK_BAR_VIEW_ID, SEEK_BAR_ID).forEach { id ->
+            val seekIds = BaselinePins.ids(baseline)
+            listOf(seekIds.seekBarViewId, seekIds.seekBarId).forEach { id ->
                 assertTrue(layouts.any { containsId(it, id) }, "id ${Integer.toHexString(id)} is not used by any layout")
             }
-            assertEquals(SEEK_BAR_VIEW_ID ushr 16, SEEK_BAR_ID ushr 16, "the two ids drifted to different types")
-            assertTrue(SEEK_BAR_VIEW_ID != SEEK_BAR_ID)
+            assertEquals(seekIds.seekBarViewId ushr 16, seekIds.seekBarId ushr 16, "the two ids drifted to different types")
+            assertTrue(seekIds.seekBarViewId != seekIds.seekBarId)
         }
     }
 
-    @Test
-    fun testSectionHostsOnRealApk() {
-        val apkFile = findApkFile()
-        val isStrictE2e = System.getProperty("vkvideo.e2e") == "true" || System.getenv("VKVIDEO_E2E") == "true"
-
-        if (isStrictE2e) {
-            check(apkFile != null && apkFile.exists()) {
-                "VK Video target APK snapshot (vkvideo-*.apk) not found in .cache"
-            }
-        } else {
-            assumeTrue(
-                apkFile != null && apkFile.exists(),
-                "Skipping RealApkSponsorSkipTest: VK Video target APK snapshot not found in .cache",
-            )
-        }
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("baselines")
+    fun testSectionHostsOnRealApk(baseline: Baseline) {
+        val apkFile = baseline.file
+        resetFingerprintMatches()
 
         val patchedDir = Files.createTempDirectory("patched-sections-test").toFile().apply { deleteOnExit() }
         val constructor = BytecodePatchContext::class.java.getDeclaredConstructor(File::class.java, File::class.java)
@@ -329,7 +287,8 @@ class RealApkSponsorSkipTest {
         val context = constructor.newInstance(apkFile, patchedDir)
         context.initializeCache()
 
-        listOf("Lyr7/c;", "Lis7/c;").forEach { descriptor ->
+        val drawables = BaselinePins.sectionDrawables(baseline)
+        listOf(drawables.card, drawables.page).forEach { descriptor ->
             val drawable = context.classDefs.firstOrNull { it.type == descriptor }
             assertNotNull(drawable, "the section drawable $descriptor is gone")
             assertEquals("Landroid/graphics/drawable/LayerDrawable;", drawable!!.superclass, "$descriptor is no longer a layer list")
@@ -341,20 +300,20 @@ class RealApkSponsorSkipTest {
             assertTrue(ids.contains(0x1020000), "$descriptor lost layer id 0x1020000")
         }
 
-        val pageDrawable = context.classDefs.firstOrNull { it.type == "Lis7/c;" }
+        val pageDrawable = context.classDefs.firstOrNull { it.type == drawables.page }
         assertNotNull(pageDrawable, "the page section drawable is gone")
         assertNotNull(
             pageDrawable!!.methods.firstOrNull { it.name == "findDrawableByLayerId" },
-            "is7/c no longer overrides findDrawableByLayerId, the id lookup shortcut is back",
+            "${drawables.page} no longer overrides findDrawableByLayerId, the id lookup shortcut is back",
         )
-        val compositeDrawable = context.classDefs.firstOrNull { it.type == "Lyr7/c;" }
+        val compositeDrawable = context.classDefs.firstOrNull { it.type == drawables.card }
         assertNotNull(compositeDrawable, "the composite section drawable is gone")
         assertTrue(
             compositeDrawable!!.methods.none { it.name == "findDrawableByLayerId" },
-            "yr7/c gained a findDrawableByLayerId override",
+            "${drawables.card} gained a findDrawableByLayerId override",
         )
 
-        listOf("Lis7/c;", "Lyr7/c;").forEach { descriptor ->
+        listOf(drawables.page, drawables.card).forEach { descriptor ->
             val constructor = context.classDefs.first { it.type == descriptor }.methods.first { it.name == "<init>" }
             val instructions = constructor.implementation!!.instructions.toList()
             assertEquals(
@@ -373,16 +332,16 @@ class RealApkSponsorSkipTest {
             )
         }
 
-        val roundDrawable = context.classDefs.first { it.type == "Lis7/b;" }
+        val roundDrawable = context.classDefs.first { it.type == drawables.page.substringBeforeLast('/') + "/b;" }
         listOf("d" to "Ljava/util/List;", "a" to "F", "b" to "F", "e" to "I", "f" to "F").forEach { (name, type) ->
             assertTrue(
                 roundDrawable.fields.any { it.name == name && it.type == type },
-                "is7/b lost the reflected field $name:$type",
+                "${drawables.page} sibling lost the reflected field $name:$type",
             )
         }
-        val rectDrawable = context.classDefs.first { it.type == "Lyr7/b;" }
+        val rectDrawable = context.classDefs.first { it.type == drawables.card.substringBeforeLast('/') + "/b;" }
         listOf("b" to "Ljava/util/List;", "a" to "F").forEach { (name, type) ->
-            assertTrue(rectDrawable.fields.any { it.name == name && it.type == type }, "yr7/b lost the reflected field $name:$type")
+            assertTrue(rectDrawable.fields.any { it.name == name && it.type == type }, "${drawables.card} sibling lost the reflected field $name:$type")
         }
         val pair = context.classDefs.first { it.type == "Lkotlin/Pair;" }
         assertTrue(pair.fields.any { it.name == "first" } && pair.fields.any { it.name == "second" }, "kotlin/Pair lost first/second")
@@ -444,21 +403,11 @@ class RealApkSponsorSkipTest {
      * the blind `check-cast` on the `K` referent threw
      * `ClassCastException: il0.b cannot be cast to View` in real browsing.
      */
-    @Test
-    fun testTickSurfaceReferenceIsAViewOnRealApk() {
-        val apkFile = findApkFile()
-        val isStrictE2e = System.getProperty("vkvideo.e2e") == "true" || System.getenv("VKVIDEO_E2E") == "true"
-
-        if (isStrictE2e) {
-            check(apkFile != null && apkFile.exists()) {
-                "VK Video target APK snapshot (vkvideo-*.apk) not found in .cache"
-            }
-        } else {
-            assumeTrue(
-                apkFile != null && apkFile.exists(),
-                "Skipping RealApkSponsorSkipTest: VK Video target APK snapshot not found in .cache",
-            )
-        }
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("baselines")
+    fun testTickSurfaceReferenceIsAViewOnRealApk(baseline: Baseline) {
+        val apkFile = baseline.file
+        resetFingerprintMatches()
 
         val patchedDir = Files.createTempDirectory("patched-sponsorskip-surface-test").toFile().apply { deleteOnExit() }
         val constructor = BytecodePatchContext::class.java.getDeclaredConstructor(File::class.java, File::class.java)
@@ -489,8 +438,10 @@ class RealApkSponsorSkipTest {
             val field = (write as? ReferenceInstruction)?.reference as? FieldReference ?: return@forEachIndexed
             if (field.definingClass == "Lcom/vk/libvideo/autoplay/VideoAutoPlay;") surfaceFields += field.name
         }
+        // 2.0 stores the surface in `J`; 1.x stored it in `K`, so the field is
+        // per-baseline (the tick patch tolerates both, see surfaceOf).
         assertEquals(
-            setOf("J"),
+            setOf(if (baseline.isPrimary) "J" else "K"),
             surfaceFields,
             "the holder hook no longer stores the surface view in J",
         )
@@ -508,7 +459,12 @@ class RealApkSponsorSkipTest {
             .mapNotNull { (it as? ReferenceInstruction)?.reference as? FieldReference }
             .filter { it.definingClass == "Lcom/vk/libvideo/autoplay/VideoAutoPlay;" }
             .map { it.name }
-        assertEquals("J", readFields.firstOrNull(), "surfaceOf must read the View-bearing field first, saw $readFields")
+        // 2.0's surface field is `J`; 1.x's is `K` — the same field the holder stores.
+        assertEquals(
+            if (baseline.isPrimary) "J" else "K",
+            readFields.firstOrNull(),
+            "surfaceOf must read the View-bearing field first, saw $readFields",
+        )
         val tickVideoFields = tick.implementation?.instructions?.toList().orEmpty()
             .filter { it.opcode == Opcode.IGET_OBJECT }
             .mapNotNull { (it as? ReferenceInstruction)?.reference as? FieldReference }

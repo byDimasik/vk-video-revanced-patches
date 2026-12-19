@@ -21,6 +21,7 @@ import app.revanced.patches.vkvideo.settings.navOpenerFingerprint
 import app.revanced.patches.vkvideo.util.PatchTestUtil.getMethod
 import app.revanced.patches.vkvideo.util.PatchTestUtil.applyPatches
 import app.revanced.patches.vkvideo.util.PatchTestUtil.initializeCache
+import app.revanced.patches.vkvideo.util.PatchTestUtil.resetFingerprintMatches
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -28,6 +29,8 @@ import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.MethodSource
 import java.io.File
 import java.nio.file.Files
 
@@ -38,41 +41,31 @@ import java.nio.file.Files
  */
 class ExtensionReferenceGateTest {
 
-    private fun findApkFile(): File? {
-        val candidateDirs = listOf(File(".cache"), File("/app/.cache"), File("../.cache"))
-        return candidateDirs.asSequence()
-            .filter { it.isDirectory }
-            .flatMap { dir ->
-                dir.listFiles { f -> f.isFile && f.name.matches(Regex("vkvideo-\\d+\\.\\d+(-\\d+)?\\.apk")) }?.asSequence()
-                    ?: emptySequence()
-            }
-            .maxByOrNull { it.lastModified() }
+    companion object {
+        @JvmStatic
+        fun baselines(): List<Baseline> = Baselines.present("ExtensionReferenceGateTest")
     }
 
-    private fun loadContext(): Pair<BytecodePatchContext, Unit> {
-        val apkFile = findApkFile()
-        val isStrictE2e = System.getProperty("vkvideo.e2e") == "true" || System.getenv("VKVIDEO_E2E") == "true"
-        if (isStrictE2e) {
-            check(apkFile != null && apkFile.exists()) { "VK Video target APK snapshot (vkvideo-*.apk) not found in .cache" }
-        } else {
-            assumeTrue(apkFile != null && apkFile.exists(), "Skipping ExtensionReferenceGateTest: target APK not in .cache")
-        }
+    private fun loadContext(baseline: Baseline): BytecodePatchContext {
         val patchedDir = Files.createTempDirectory("patched-gate-test").toFile().apply { deleteOnExit() }
         val constructor = BytecodePatchContext::class.java.getDeclaredConstructor(File::class.java, File::class.java)
         constructor.isAccessible = true
-        val context = constructor.newInstance(apkFile, patchedDir)
+        resetFingerprintMatches()
+        val context = constructor.newInstance(baseline.file, patchedDir)
         context.initializeCache()
-        return context to Unit
+        return context
     }
 
     /**
      * A class carrying the stale shape must come out of the gate calling the current
-     * one. `P0` is the canary: it still exists in 2.0 but now returns `int`, so a
-     * same-name-wins resolver would leave `I->c()J` behind; the UserId getter is `Q0`.
+     * one. `P0` is the canary: it still exists in both bases but now returns `int`,
+     * so a same-name-wins resolver would leave `I->c()J` behind; the UserId getter
+     * is `Q0` in 2.0 and `O0` in 1.171.
      */
-    @Test
-    fun testStaleReferenceIsCorrected() {
-        val (context, _) = loadContext()
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("baselines")
+    fun testStaleReferenceIsCorrected(baseline: Baseline) {
+        val context = loadContext(baseline)
         val source = """
             .class public final Lapp/revanced/extension/probe/Probe;
             .super Ljava/lang/Object;
@@ -92,7 +85,7 @@ class ExtensionReferenceGateTest {
             .mapNotNull { (it as? ReferenceInstruction)?.reference as? MethodReference }
             .filter { it.definingClass == "Lcom/vk/dto/common/VideoFile;" }
             .map { it.name }
-        assertTrue(calls.contains("Q0"), "the gate must re-point the stale UserId getter, saw $calls")
+        assertTrue(calls.contains(BaselinePins.videoFileUserIdGetter(baseline)), "the gate must re-point the stale UserId getter, saw $calls")
         assertTrue(calls.none { it == "P0" }, "stale P0 survived the gate")
         assertTrue(auditExtensionClass(context, probe).all { it.resolved }, "corrected probe must audit clean")
     }
@@ -101,9 +94,10 @@ class ExtensionReferenceGateTest {
      * An array of a drifted class must be corrected as an array, not flattened to
      * the element type: the prefix survives and `check-cast`/`new-array` stay valid.
      */
-    @Test
-    fun testArrayReferenceKeepsItsPrefix() {
-        val (context, _) = loadContext()
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("baselines")
+    fun testArrayReferenceKeepsItsPrefix(baseline: Baseline) {
+        val context = loadContext(baseline)
         // Array-only fixture: no scalar occurrence of the stale type may exist, or the
         // scalar return-type row would fix the array text too and the test would pass
         // even without the prefix being preserved.
@@ -128,9 +122,10 @@ class ExtensionReferenceGateTest {
     }
 
 /** An unresolvable reference must fail the build, not ship. */
-    @Test
-    fun testUnresolvableReferenceFails() {
-        val (context, _) = loadContext()
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("baselines")
+    fun testUnresolvableReferenceFails(baseline: Baseline) {
+        val context = loadContext(baseline)
         val source = """
             .class public final Lapp/revanced/extension/probe/Broken;
             .super Ljava/lang/Object;
@@ -156,9 +151,10 @@ class ExtensionReferenceGateTest {
      * preference dialog hands it to `androidx.preference.c$a` and `check-cast`s
      * it. That must fail the build.
      */
-    @Test
-    fun testUnassignableCastTargetFails() {
-        val (context, _) = loadContext()
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("baselines")
+    fun testUnassignableCastTargetFails(baseline: Baseline) {
+        val context = loadContext(baseline)
         val loose = """
             .class public final Lapp/revanced/extension/probe/Loose;
             .super Ljava/lang/Object;
@@ -197,9 +193,10 @@ class ExtensionReferenceGateTest {
      * A register read by a branch keeps its type: `if-eqz` does not write it, so the
      * cast after the merge must still be judged against the `new-instance` type.
      */
-    @Test
-    fun testBranchKeepsTheRegisterType() {
-        val (context, _) = loadContext()
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("baselines")
+    fun testBranchKeepsTheRegisterType(baseline: Baseline) {
+        val context = loadContext(baseline)
         val probe = """
             .class public final Lapp/revanced/extension/probe/Branchy;
             .super Ljava/lang/Object;
@@ -224,9 +221,10 @@ class ExtensionReferenceGateTest {
      * A declared `Object` may hold the cast target: that is a downcast, not an
      * incompatible cast, so it must not fail the gate.
      */
-    @Test
-    fun testDowncastFromDeclaredSupertypePasses() {
-        val (context, _) = loadContext()
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("baselines")
+    fun testDowncastFromDeclaredSupertypePasses(baseline: Baseline) {
+        val context = loadContext(baseline)
         val probe = """
             .class public final Lapp/revanced/extension/probe/Down;
             .super Ljava/lang/Object;
@@ -244,9 +242,10 @@ class ExtensionReferenceGateTest {
 
 
     /** The same listener with the narrowed superclass is accepted. */
-    @Test
-    fun testAssignableCastTargetPasses() {
-        val (context, _) = loadContext()
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("baselines")
+    fun testAssignableCastTargetPasses(baseline: Baseline) {
+        val context = loadContext(baseline)
         val tight = """
             .class public final Lapp/revanced/extension/probe/Tight;
             .super Landroidx/preference/c${'$'}a;
@@ -275,9 +274,10 @@ class ExtensionReferenceGateTest {
      * Every app reference in every compiled extension dex resolves, and the audit
      * actually saw the references (an empty walk would pass vacuously).
      */
-    @Test
-    fun testCompiledExtensionDexesAuditClean() {
-        val (context, _) = loadContext()
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("baselines")
+    fun testCompiledExtensionDexesAuditClean(baseline: Baseline) {
+        val context = loadContext(baseline)
         autoPlayApi = resolveAutoPlayApi(context.classDefs.toList())
         applyPatches(context, revancedSettingsPatch, sponsorSkipPatch)
 

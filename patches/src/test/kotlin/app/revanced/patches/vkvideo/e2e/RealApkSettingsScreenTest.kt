@@ -15,6 +15,7 @@ import app.revanced.patches.vkvideo.settings.toolbarChromeFingerprint
 import app.revanced.patches.vkvideo.util.PatchTestUtil.applyPatches
 import app.revanced.patches.vkvideo.util.PatchTestUtil.getMethod
 import app.revanced.patches.vkvideo.util.PatchTestUtil.initializeCache
+import app.revanced.patches.vkvideo.util.PatchTestUtil.resetFingerprintMatches
 import app.revanced.patches.vkvideo.util.PatchTestUtil.matchOrNull
 import com.android.tools.smali.dexlib2.DexFileFactory
 import com.android.tools.smali.dexlib2.Opcodes
@@ -25,6 +26,8 @@ import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.MethodSource
 import java.io.File
 import java.nio.file.Files
 
@@ -37,25 +40,16 @@ import java.nio.file.Files
  */
 class RealApkSettingsScreenTest {
 
-    private fun findApkFile(): File? {
-        val candidateDirs = listOf(File(".cache"), File("/app/.cache"), File("../.cache"))
-        return candidateDirs.asSequence()
-            .filter { it.isDirectory }
-            .flatMap { it.listFiles { f -> f.isFile && f.name.matches(Regex("vkvideo-\\d+\\.\\d+(-\\d+)?\\.apk")) }?.asSequence() ?: emptySequence() }
-            .maxByOrNull { it.lastModified() }
+    companion object {
+        @JvmStatic
+        fun baselines(): List<Baseline> = Baselines.present("RealApkSettingsScreenTest")
     }
 
-    @Test
-    fun testSettingsScreenOnRealApk() {
-        val apkFile = findApkFile()
-        val isStrictE2e = System.getProperty("vkvideo.e2e") == "true" || System.getenv("VKVIDEO_E2E") == "true"
-        if (isStrictE2e) {
-            check(apkFile != null && apkFile.exists()) { "VK Video target APK snapshot not found in .cache" }
-        } else {
-            assumeTrue(apkFile != null && apkFile.exists(), "Skipping: APK snapshot not found in .cache")
-        }
-
-        val realApk = apkFile!!
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("baselines")
+    fun testSettingsScreenOnRealApk(baseline: Baseline) {
+        val realApk = baseline.file
+        resetFingerprintMatches()
         val patchedDir = Files.createTempDirectory("patched-screen-test").toFile().apply { deleteOnExit() }
         val context = BytecodePatchContext::class.java
             .getDeclaredConstructor(File::class.java, File::class.java)
@@ -72,18 +66,20 @@ class RealApkSettingsScreenTest {
         assertNotNull(navOpenerFingerprint.matchOrNull(context))
         assertNotNull(switchListenerMethodFingerprint.matchOrNull(context))
 
-        // Chrome ids pinned to the 2.0 res/values/public.xml values.
+        // Chrome ids pinned per baseline (res/values/public.xml); the ids moved
+        // between 1.171 and 2.0, which is exactly what this table records.
         val chrome = extractToolbarChrome(
             context.classDefs.first { it.type == "Lcom/vk/prefui/fragments/MaterialPreferenceToolbarFragment;" },
         )
-        assertEquals(0x7f0e0062, chrome.chromeLayoutId, "appkit_toolbar_fragment_hidable_with_coordinator")
-        assertEquals(0x7f0b01a5, chrome.contentId, "appkit_content")
-        assertEquals(0x7f0b2787, chrome.legacyToolbarId, "legacy toolbar")
-        assertEquals(0x7f0b22f0, chrome.shadowId, "app bar shadow")
-        assertEquals(0x7f0b0196, chrome.appBarLayoutId, "app_bar_layout")
-        assertEquals(0x7f140052, chrome.accessibilityBackId, "accessibility_back")
-        assertEquals("Lu02/h0;->m(Landroid/view/View;)V", chrome.hideHelperRef)
-        assertEquals("Lq87/a;->f(Lcom/vk/core/fragments/FragmentImpl;Lcom/vk/core/view/components/topbar/VkTopBar;)Z", chrome.chromeCheckRef)
+        val ids = BaselinePins.ids(baseline)
+        assertEquals(ids.chromeLayoutId, chrome.chromeLayoutId, "appkit_toolbar_fragment_hidable_with_coordinator")
+        assertEquals(ids.contentId, chrome.contentId, "appkit_content")
+        assertEquals(ids.legacyToolbarId, chrome.legacyToolbarId, "legacy toolbar")
+        assertEquals(ids.shadowId, chrome.shadowId, "app bar shadow")
+        assertEquals(ids.appBarLayoutId, chrome.appBarLayoutId, "app_bar_layout")
+        assertEquals(ids.accessibilityBackId, chrome.accessibilityBackId, "accessibility_back")
+        assertEquals(ids.chromeHideHelperRef, chrome.hideHelperRef)
+        assertEquals(ids.chromeCheckRef, chrome.chromeCheckRef)
         assertEquals(6, chrome.topBarStyleInt)
         assertEquals(30, chrome.titleStyleInt)
         assertEquals(14, chrome.textStyleInt)
