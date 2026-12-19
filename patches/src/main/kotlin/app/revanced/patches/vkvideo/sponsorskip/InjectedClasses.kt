@@ -1013,7 +1013,8 @@ private fun skipEngineSmali(): String = """
         if-eqz v2, :ret
         invoke-static {v2}, $SKIP_ENGINE_CLASS;->live($SKIP_STATE_CLASS;)Z
         move-result v3
-        if-nez v3, :ret
+        # if-eqz = the fallback is not live: keep the live state's answer.
+        if-eqz v3, :ret
         # A new video really playing must not be masked by the previous one's bands.
         iget-object v3, v2, $SKIP_STATE_CLASS->video:Lcom/vk/dto/common/VideoFile;
         iget-object v4, v0, $SKIP_STATE_CLASS->video:Lcom/vk/dto/common/VideoFile;
@@ -1074,10 +1075,12 @@ private fun skipEngineSmali(): String = """
         invoke-static {}, $SKIP_ENGINE_CLASS;->healthy()$SKIP_STATE_CLASS;
         move-result-object v0
         if-eqz v0, :return
-        if-ne v0, p0, :return
+        # if-eq = the same state (nothing to hand over to).
+        if-eq v0, p0, :return
         invoke-static {v0}, $SKIP_ENGINE_CLASS;->live($SKIP_STATE_CLASS;)Z
         move-result v1
-        if-nez v1, :return
+        # if-eqz = the healthy state is not live (a stale candidate is no fallback).
+        if-eqz v1, :return
         sput-object v0, $SKIP_ENGINE_CLASS->ACTIVE:$SKIP_STATE_CLASS;
 
         :return
@@ -1096,7 +1099,9 @@ private fun skipEngineSmali(): String = """
         move-result-wide v1
         const-wide/16 v3, -0x1
         cmp-long v1, v1, v3
-        if-nez v1, :attached
+        # A zero compare IS minus one: an unavailable position falls back to the surface;
+        # a real position is live on its own (if-eqz = the zero).
+        if-eqz v1, :attached
         const/4 v1, 0x1
         return v1
 

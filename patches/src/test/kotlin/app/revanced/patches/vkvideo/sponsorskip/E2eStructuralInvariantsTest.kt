@@ -1024,4 +1024,33 @@ class E2eStructuralInvariantsTest {
         )
         assertTrue(stop.indexOf("removeCallbacks") < healthy, "the pointer is dropped before the ticker stops")
     }
+
+    @Test
+    fun `live is a position-or-surface test with the right polarity`() {
+        val live = code(method(SKIP_ENGINE_CLASS, ".method private static live", "live()"))
+        val cmp = live.indexOf("cmp-long")
+        val fallback = Regex("(?m)^\\s*:attached\\s*$").find(live)!!.range.first
+        // A zero compare is -1: only then is the surface consulted.
+        assertTrue(Regex("""cmp-long v\d+, v\d+, v\d+\s+if-eqz v\d+, :attached""").containsMatchIn(live), "the -1 branch is inverted or gone")
+        assertTrue(fallback > cmp, "the surface fallback is not behind the compare")
+        assertTrue(live.substring(0, fallback).contains("const/4 v1, 0x1"), "an available position no longer reads live")
+        assertTrue(live.substring(fallback).contains(smali("$SKIP_ENGINE_CLASS;->attachedTo(")), "the fallback no longer probes attachment")
+    }
+
+    @Test
+    fun `handBack rejects an identical or non-live candidate`() {
+        val back = code(method(SKIP_ENGINE_CLASS, ".method private static handBack", "handBack()"))
+        assertTrue(Regex("""if-eq v\d+, p0, :return""").containsMatchIn(back), "an identical candidate is not rejected")
+        assertTrue(Regex("""move-result v\d+\s+if-eqz v\d+, :return""").containsMatchIn(back), "a non-live candidate is not rejected")
+        assertTrue(back.contains(smali("$SKIP_ENGINE_CLASS->ACTIVE:")), "handBack never publishes an owner")
+    }
+
+    @Test
+    fun `active keeps the live answer when the fallback is dead`() {
+        val active = code(method(SKIP_ENGINE_CLASS, ".method public static active", "active()"))
+        assertTrue(
+            Regex("""invoke-static \{v\d+\}, \S+;->live\(\S+\)Z\s+move-result v\d+\s+if-eqz v\d+, :ret""").containsMatchIn(active),
+            "a dead fallback is still returned (inverted live polarity)",
+        )
+    }
 }

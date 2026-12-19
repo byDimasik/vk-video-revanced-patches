@@ -654,4 +654,19 @@ class OwnershipTest {
         world.build(dead, null)
         assertTrue(world.claim(live), "a live state did not replace a dead active")
     }
+
+    @Test
+    fun `the grace protects a young blind incumbent and only it`() {
+        val world = Ownership.World()
+        val player = Ownership.State(view = surface)
+        val card = Ownership.State(position = 10L)
+        world.build(card, null)
+        world.build(player, surface)
+        player.blind = true
+        // The player is 0 ms old: the card must not take over yet.
+        assertFalse(world.claim(card), "a build inside the grace lost ownership")
+        // Past the grace a blind incumbent is dead weight and must yield.
+        world.now += 2_000L
+        assertTrue(world.claim(card), "a blind incumbent past the grace never yields")
+    }
 }
