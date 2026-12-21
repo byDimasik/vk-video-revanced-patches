@@ -14,10 +14,16 @@ val bypassIntegrityCheckPatch = resourcePatch(
     compatibleWith("com.vk.vkvideo")
 
     apply {
+        var present = 0
         var neutralized = 0
         for (abi in SUPPORTED_ABIS) {
             val file = get("lib/$abi/libvkcore.so", true)
-            if (!file.isFile) continue
+            if (!file.isFile) {
+                // A split base carries its libraries in the ABI split instead.
+                println("libvkcore.so ($abi): not in this APK, leaving it to the ABI split")
+                continue
+            }
+            present++
             val result = TamperGuard.neutralizeArm64(file.readBytes())
             if (result == null) {
                 println("libvkcore.so ($abi): no guarded _exit call found, left unchanged")
@@ -31,7 +37,7 @@ val bypassIntegrityCheckPatch = resourcePatch(
                     " (guards: " + result.guardAddresses.joinToString { "0x%x".format(it) } + ")",
             )
         }
-        check(neutralized > 0) { "libvkcore.so was not found in any supported ABI directory" }
+        check(present == 0 || neutralized > 0) { "libvkcore.so is present but could not be neutralized" }
     }
 }
 
