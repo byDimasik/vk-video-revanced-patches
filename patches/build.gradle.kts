@@ -7,7 +7,7 @@ group = "com.vk.video"
 // `<version>+vkvideo.<TARGET_VERSION>` (version.mk is the single source of truth for
 // the upstream app version). Tag = release name = bundle meta version — see
 // docs/releasing.md and .github/workflows/release-tagged.yml.
-version = "1.1.0"
+version = "1.2.0"
 
 val targetVersion: Provider<String> = providers.fileContents(
     rootProject.layout.projectDirectory.file("version.mk")
