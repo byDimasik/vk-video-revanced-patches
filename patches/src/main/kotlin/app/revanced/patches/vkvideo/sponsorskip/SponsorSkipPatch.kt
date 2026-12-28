@@ -46,6 +46,10 @@ val sponsorSkipPatch = bytecodePatch(
             "invoke-static {p0, p1}, $SEEK_SECTIONS_CLASS->apply(Landroid/view/View;Landroid/graphics/drawable/Drawable;)V",
         )
         sponsorSkipSectionListFingerprint.method.insertBeforeReturns(
+            // The install argument pair is the PLAYING video's own timeline: the length
+            // and the episode boundary list (#120 resume). It runs ahead of the bar field
+            // read, so the drawable apply stays three instructions from the return.
+            "invoke-static {p1, p2}, $SKIP_ENGINE_CLASS->onSections(ILjava/util/ArrayList;)V",
             "iget-object v0, p0, Lone/video/controls/views/seek/a;->a:Landroidx/appcompat/widget/AppCompatSeekBar;",
             "invoke-virtual {v0}, Landroid/widget/ProgressBar;->getProgressDrawable()Landroid/graphics/drawable/Drawable;",
             "move-result-object v1",
