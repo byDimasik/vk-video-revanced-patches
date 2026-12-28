@@ -2658,12 +2658,13 @@ private fun skipEngineSmali(): String = """
         # challenger that has segments: a resume leaves the broken (segment-less) state
         # ACTIVE while the rebuilt player state has the list (#120 resume).
         # A POPULATED incumbent keeps the grace path; an empty (or null) one falls to the
-        # challenger check below. if-eqz = the list is absent; if-nez = its length is zero.
+        # challenger check below. if-eqz = the list is absent (jump to the challenger);
+        # if-nez after the length = the list is populated (jump to grace); an empty list
+        # is the fall-through into :inc_none.
         iget-object v3, v1, $SKIP_STATE_CLASS->segments:$SEGMENT_ARRAY
         if-eqz v3, :inc_none
         array-length v3, v3
-        if-nez v3, :inc_none
-        goto :grace
+        if-nez v3, :grace
 
         :inc_none
         iget-object v3, v14, $SKIP_STATE_CLASS->segments:$SEGMENT_ARRAY

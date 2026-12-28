@@ -301,9 +301,15 @@ class ResumeStateTest {
         }
         // Neither anchor matching: a raw length below 100 s in ms is seconds.
         val fallback = matches[2]
-        assertEquals("secs", fallback!!.groupValues[4], "a small raw length no longer selects seconds")
+        assertEquals("secs", fallback.groupValues[4], "a small raw length no longer selects seconds")
         assertEquals("lt", fallback.groupValues[1], "the fallback threshold is inverted")
         assertEquals("v0", fallback.groupValues[2], "the fallback does not compare the raw length")
+        // The anchors have overwritten v0 with a scaled value, so the fallback may only
+        // use it when the raw length is re-read first; without the reload it compares a
+        // scaled number against a raw threshold.
+        val fallbackBlock = helper.substring(matches[1].range.last, fallback.range.first)
+        val reload = Regex("(?m)^\\s*sget v0, " + Regex.escape("$SKIP_ENGINE_CLASS->SECT_MAX:I") + "\\s*$")
+        assertTrue(reload.containsMatchIn(fallbackBlock), "the fallback does not re-read the raw length")
         assertTrue(branches("lt", 150, 100_000), "a 150 s install is not read as seconds")
         assertFalse(branches("lt", 3_000_000, 100_000), "a three million ms install is read as seconds")
         // The categories were resolved before the unit was known: the install is redone
@@ -348,6 +354,35 @@ class ResumeStateTest {
         }
         assertTrue(tick.contains("$SKIP_STATE_CLASS->fbSame:I") && tick.contains(":pos_real"),
             "a live report does not reset the stall count")
+    }
+
+    @Test
+    fun `the incumbent dispatch keeps a populated list in grace and sends an empty one to the challenger`() {
+        val tick = tick()
+        val read = tick.indexOf("iget-object v3, v1, $SKIP_STATE_CLASS->segments:$SEGMENT_ARRAY")
+        assertTrue(read > 0, "the incumbent segments are no longer read")
+        val incNone = Regex("(?m)^\\s*:inc_none\\s*$").findAll(tick).map { it.range.first }.first { it > read }
+        assertTrue(incNone > read, "the challenger branch is gone")
+        val dispatch = tick.substring(read, incNone)
+        // A null incumbent carries no list at all: straight to the challenger check.
+        assertTrue(dispatch.contains("if-eqz v3, :inc_none"), "a null incumbent does not reach the challenger")
+        // The list's length decides the rest.
+        val length = dispatch.indexOf("array-length v3, v3")
+        assertTrue(length > 0, "the incumbent length is no longer measured")
+        val after = dispatch.substring(length)
+        val target = Regex("(?m)^\\s*if-([a-z]+) v3, :(inc_none|grace)\\s*$").find(after)
+        assertNotNull(target, "the length leads to neither branch")
+        assertEquals("nez", target!!.groupValues[1], "the length test is not a nonzero check")
+        assertEquals("grace", target.groupValues[2], "a populated incumbent does not keep the grace path")
+        // An empty incumbent is the fall-through into the challenger check: no detour.
+        assertTrue(
+            after.substring(target.range.last).isBlank(),
+            "an empty incumbent is diverted away from the challenger",
+        )
+        // The dispatch as a model: populated holds, empty falls, null falls.
+        assertTrue(branches("nez", 3) && !branches("eqz", 3), "a populated list does not hold the incumbent")
+        assertFalse(branches("nez", 0), "an empty list holds the incumbent")
+        assertTrue(branches("eqz", 0), "a null incumbent does not fall")
     }
 
     /** The sign a smali `cmp-long` yields for [a] against [b]. */
