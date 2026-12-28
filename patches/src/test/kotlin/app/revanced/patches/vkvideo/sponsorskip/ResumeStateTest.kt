@@ -2,6 +2,7 @@ package app.revanced.patches.vkvideo.sponsorskip
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -231,8 +232,28 @@ class ResumeStateTest {
         // fresh install (the state's video OBJECT can be a neighbour's preload).
         val agree = sect.indexOf("const-wide/16 v8, 0x7d0")
         assertTrue(agree > 0, "the length tolerance is gone")
-        assertTrue(sect.substring(agree).contains("if-lez v5, :ok"), "an agreeing install is not adopted")
         assertTrue(sect.indexOf("SECT_AT:J") > agree, "the age gate runs before the agreement test")
+        // `cmp-long` yields the sign of (difference - 2000): `if-lez` is taken at or below
+        // the tolerance, so an agreeing install is adopted without an age test.
+        val tolerance = sect.substring(agree, sect.indexOf("SECT_AT:J"))
+        val adopt = Regex("(?m)^\\s*if-([a-z]+) v(\\d+), :ok\\s*$").find(tolerance)
+        assertNotNull(adopt, "the agreement test does not lead to the adopt path")
+        assertEquals("lez", adopt!!.groupValues[1].trim(), "the agreement test is not a <= on the tolerance")
+        listOf(0, 500, 2000).forEach { diff ->
+            assertTrue(branches("lez", sign(diff, 2000)), "a $diff ms difference is not adopted")
+        }
+        listOf(2001, 5000).forEach { diff ->
+            assertFalse(
+                branches("lez", sign(diff, 2000)),
+                "a $diff ms difference is adopted without a fresh install",
+            )
+        }
+        // The age gate behind it stays a <= 60 s window: fresh accepted, expired refused.
+        val age = Regex("(?m)^\\s*if-([a-z]+) v(\\d+), :ok\\s*$").find(sect.substring(sect.indexOf("SECT_AT:J")))
+        assertNotNull(age, "the age gate does not lead to the adopt path")
+        assertEquals("lez", age!!.groupValues[1].trim(), "the age gate is not a <= on the window")
+        assertTrue(branches("lez", sign(30_000, 60_000)), "a fresh contradictory install is refused")
+        assertFalse(branches("lez", sign(90_000, 60_000)), "an expired contradictory install is adopted")
     }
 
     @Test
@@ -262,6 +283,43 @@ class ResumeStateTest {
     }
 
     @Test
+    fun `the install unit is decided in ms and the timeline is reclassified afterwards`() {
+        val helper = method(".method private static sectScale")
+        // VideoFile duration is seconds: it has to become ms before the anchor compares.
+        val duration = helper.indexOf("getDuration()I")
+        val toMs = helper.indexOf("const/16 v3, 0x3e8", duration)
+        assertTrue(toMs in duration until helper.indexOf("sub-int v2, v1, v0"), "the duration is not converted to ms")
+        // Both anchors branch at or below the 2 s tolerance, never above it.
+        val matches = Regex("(?m)^\\s*if-([a-z]+) (v\\d+), (v\\d+), :(ms|secs)\\s*$").findAll(helper).toList()
+        assertEquals(3, matches.size, "the two anchors and the fallback are gone")
+        val anchors = matches.take(2)
+        assertEquals("ms", anchors[0].groupValues[4], "the raw anchor no longer selects ms")
+        assertEquals("secs", anchors[1].groupValues[4], "the scaled anchor no longer selects seconds")
+        anchors.forEach {
+            assertEquals("le", it.groupValues[1], "an anchor is taken above the tolerance")
+            assertEquals("v2", it.groupValues[2], "an anchor does not compare the difference")
+        }
+        // Neither anchor matching: a raw length below 100 s in ms is seconds.
+        val fallback = matches[2]
+        assertEquals("secs", fallback!!.groupValues[4], "a small raw length no longer selects seconds")
+        assertEquals("lt", fallback.groupValues[1], "the fallback threshold is inverted")
+        assertEquals("v0", fallback.groupValues[2], "the fallback does not compare the raw length")
+        assertTrue(branches("lt", 150, 100_000), "a 150 s install is not read as seconds")
+        assertFalse(branches("lt", 3_000_000, 100_000), "a three million ms install is read as seconds")
+        // The categories were resolved before the unit was known: the install is redone
+        // in ms once the unit is stored, on both branches.
+        val stores = Regex("sput v0, $SKIP_ENGINE_CLASS->SECT_UNIT:I").findAll(helper).count()
+        val reclassifies = Regex("->sectClassify\\(\\)V").findAll(helper).map { it.range.first }.toList()
+        assertEquals(stores, reclassifies.size, "not every branch reclassifies the install")
+        reclassifies.zip(Regex("sput v0, $SKIP_ENGINE_CLASS->SECT_UNIT:I").findAll(helper).map { it.range.first }.toList())
+            .forEach { (reclassify, store) -> assertTrue(reclassify > store, "the install is reclassified before the unit is stored") }
+        val classify = method(".method private static sectClassify")
+        assertTrue(classify.contains("$RULES_CLASS->classify("), "the reclassifier does not classify")
+        assertTrue(classify.contains("$SEGMENT_CLASS->startMs:J") && classify.contains("$SEGMENT_CLASS->endMs:J"),
+            "the reclassifier does not pass the ms boundaries")
+    }
+
+    @Test
     fun `the fallback refuses a fraction that stands still`() {
         val tick = tick()
         val ok = tick.indexOf(":fb_ok")
@@ -270,9 +328,46 @@ class ResumeStateTest {
         assertTrue(block.contains("$SKIP_STATE_CLASS->fbPos:J"), "the last fraction is not remembered")
         assertTrue(block.contains("$SKIP_STATE_CLASS->fbSame:I"), "the stall count is missing")
         assertTrue(block.contains("0x5"), "there is no refusal threshold")
-        assertTrue(block.contains("if-ge v6, v10, :fb_stale"), "the threshold does not refuse at/above five")
+        // The count is incremented first, then compared with the threshold: at or above
+        // five is refused, counts 1 and 4 stay eligible.
+        val bump = block.indexOf("add-int/lit8 v6, v6, 0x1")
+        assertTrue(bump in 0 until block.indexOf("0x5"), "the count is not incremented before the threshold")
+        val refusal = Regex("(?m)^\\s*if-([a-z]+) (v\\d+), (v\\d+), :fb_stale\\s*$").find(block)
+        assertNotNull(refusal, "the threshold does not lead to the stale path")
+        assertEquals("ge", refusal!!.groupValues[1], "the threshold is not a >= on the count")
+        assertEquals("v6", refusal.groupValues[2], "the threshold does not compare the count")
+        assertTrue(
+            block.substring(refusal.range.last).trimStart().startsWith(":fb_okay"),
+            "refused counts do not fall through to the eligible path",
+        )
+        listOf(1, 4).forEach { count ->
+            assertFalse(branches("ge", count, 5), "an unchanged count of $count is refused")
+        }
+        listOf(5, 6).forEach { count ->
+            assertTrue(branches("ge", count, 5), "an unchanged count of $count is not refused")
+        }
         assertTrue(tick.contains("$SKIP_STATE_CLASS->fbSame:I") && tick.contains(":pos_real"),
             "a live report does not reset the stall count")
+    }
+
+    /** The sign a smali `cmp-long` yields for [a] against [b]. */
+    private fun sign(a: Int, b: Int): Int = a.compareTo(b)
+
+    /** Whether the emitted conditional [op] branches for the operands [a] and [b]. */
+    private fun branches(op: String, a: Int, b: Int = 0): Boolean = when (op) {
+        "ge" -> a >= b
+        "gt" -> a > b
+        "le" -> a <= b
+        "lt" -> a < b
+        "eq" -> a == b
+        "ne" -> a != b
+        "gez" -> a >= 0
+        "gtz" -> a > 0
+        "lez" -> a <= 0
+        "ltz" -> a < 0
+        "eqz" -> a == 0
+        "nez" -> a != 0
+        else -> error("unhandled conditional $op")
     }
 
     private object File4 {

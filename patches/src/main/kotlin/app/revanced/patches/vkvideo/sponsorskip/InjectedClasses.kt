@@ -144,6 +144,7 @@ internal val requiredMethods = mapOf(
         "rememberView:2", "viewOf:1", "redraw:1", "stateOf:1", "put:2", "clear:1", "stop:1", "active:0", "rearm:2",
         "rememberVideo:2", "videoOf:1", "truthVideo:2", "postVideo:2", "rememberBar:1", "findBar:2", "track:1", "revive:0", "onMain:0", "mainHandler:0", "postMain:1", "trace:2", "log:1", "logInt:2",
         "attachedTo:1", "stale:2", "surfaceOf:1", "current:1", "vidKey:1", "segmentsFor:1", "usesFor:1",
+        "sectScale:1", "sectClassify:0",
         "live:1", "healthy:0", "handBack:1", "salute:1",
     ),
     SKIP_MAIN_CLASS to listOf("<init>:5", "run:0"),
@@ -2219,13 +2220,13 @@ private fun skipEngineSmali(): String = """
         # if-le = a x1000 matches: the install is in seconds.
         if-le v2, v3, :secs
         # Neither anchor matches (a neighbour's duration contested the install): a
-        # chaptered video shorter than 100 s in ms is implausible, so a small raw
-        # length is seconds and anything above is ms.
-        const/16 v3, 0x3e8
-        div-int/2addr v0, v3
+        # chaptered video shorter than 100 s in ms is implausible, so a raw length below
+        # 100000 ms is seconds and anything above is ms. Re-read the raw length, the
+        # anchors have already overwritten the register with a scaled value.
+        sget v0, $SKIP_ENGINE_CLASS->SECT_MAX:I
         const v3, 0x186a0
-        if-lt v0, v3, :ms
-        goto :secs
+        if-lt v0, v3, :secs
+        goto :ms
 
         :ms
         const-string v3, "sc ms"
@@ -2657,14 +2658,12 @@ private fun skipEngineSmali(): String = """
         # challenger that has segments: a resume leaves the broken (segment-less) state
         # ACTIVE while the rebuilt player state has the list (#120 resume).
         # A POPULATED incumbent keeps the grace path; an empty (or null) one falls to the
-        # challenger check below. if-nez = the list exists, so its length decides.
+        # challenger check below. if-eqz = the list is absent; if-nez = its length is zero.
         iget-object v3, v1, $SKIP_STATE_CLASS->segments:$SEGMENT_ARRAY
-        if-nez v3, :inc_full
-        goto :inc_none
-
-        :inc_full
+        if-eqz v3, :inc_none
         array-length v3, v3
-        if-nez v3, :grace
+        if-nez v3, :inc_none
+        goto :grace
 
         :inc_none
         iget-object v3, v14, $SKIP_STATE_CLASS->segments:$SEGMENT_ARRAY
