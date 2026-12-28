@@ -787,6 +787,10 @@ private fun skipStateSmali(): String = """
     # Consecutive ticks without a controller position. The run, not one tick, is the
     # blind signal: a bar fallback still answers for the first few (#120).
     .field public noPos:I
+    # The last fallback fraction read off the bar and how many ticks it has not moved.
+    # A fraction that stands still is a neighbour bar's, not the played fill (#120).
+    .field public fbPos:J
+    .field public fbSame:I
 
     .method public constructor <init>(Lp73/a;$SEGMENT_ARRAY[ZLandroid/os/Handler;Ljava/lang/Runnable;)V
         .registers 8
@@ -819,6 +823,10 @@ private fun skipStateSmali(): String = """
         iput-boolean p1, p0, $SKIP_STATE_CLASS->sect:Z
         iput p1, p0, $SKIP_STATE_CLASS->sectMax:I
         iput p1, p0, $SKIP_STATE_CLASS->noPos:I
+        const-wide/16 p1, 0x0
+        iput-wide p1, p0, $SKIP_STATE_CLASS->fbPos:J
+        const/4 p1, 0x0
+        iput p1, p0, $SKIP_STATE_CLASS->fbSame:I
         return-void
     .end method
 """.trimIndent()
@@ -970,6 +978,9 @@ private fun skipEngineSmali(): String = """
     .field private static volatile SECT_MAX:I
     .field private static volatile SECT_AT:J
     .field private static volatile SECT_GEN:I
+    # The unit the current install arrived in: 0 unknown, 1 already ms, 2 seconds and
+    # scaled. This host's bar counts seconds while every other engine position is ms.
+    .field private static volatile SECT_UNIT:I
     .field private static volatile SECT_SEGS:$SEGMENT_ARRAY
     .field private static volatile SECT_UID:Ljava/lang/Long;
     .field private static final SECT_USED:Ljava/util/HashMap;
@@ -1943,6 +1954,8 @@ private fun skipEngineSmali(): String = """
         move-result-wide v0
         sput-wide v0, $SKIP_ENGINE_CLASS->SECT_AT:J
         sput p0, $SKIP_ENGINE_CLASS->SECT_MAX:I
+        const/4 v0, 0x0
+        sput v0, $SKIP_ENGINE_CLASS->SECT_UNIT:I
         sget v0, $SKIP_ENGINE_CLASS->SECT_GEN:I
         add-int/lit8 v0, v0, 0x1
         sput v0, $SKIP_ENGINE_CLASS->SECT_GEN:I
@@ -2092,35 +2105,22 @@ private fun skipEngineSmali(): String = """
         array-length v5, v4
         if-eqz v5, :no
         # Already on the installed timeline: keep it for as long as it is installed,
-        # whatever its age — an install does not repeat while the same video plays.
+        # whatever its age — an install does not repeat while the same video plays. An
+        # undecided unit skips the shortcut so the scale can still run.
+        sget v5, $SKIP_ENGINE_CLASS->SECT_UNIT:I
+        if-eqz v5, :keep_done
         iget-object v5, p0, $SKIP_STATE_CLASS->segments:$SEGMENT_ARRAY
         if-ne v4, v5, :ok
-        invoke-static {}, Landroid/os/SystemClock;->elapsedRealtime()J
-        move-result-wide v0
-        sget-wide v2, $SKIP_ENGINE_CLASS->SECT_AT:J
-        sub-long v0, v0, v2
-        const-wide/32 v2, 0xea60
-        cmp-long v4, v0, v2
-        # if-lez = within the minute window; past it another install has not come.
-        if-lez v4, :fresh
-        goto :no
 
-        :fresh
+        :keep_done
         sget v4, $SKIP_ENGINE_CLASS->SECT_MAX:I
         if-lez v4, :no
-        # The installed list carries chapter names only, so the owner must be the one the
-        # rules are written for; the video object's owner survives a neighbour preload.
-        if-eqz p1, :owner_ok
-        invoke-interface {p1}, Lcom/vk/dto/common/VideoFile;->P0()Lcom/vk/dto/common/id/UserId;
-        move-result-object v5
-        if-eqz v5, :no
-        invoke-virtual {v5}, Lcom/vk/dto/common/id/UserId;->c()J
-        move-result-wide v6
-        sget-wide v8, $RULES_CLASS->OWNER_ID:J
-        cmp-long v5, v6, v8
-        if-nez v5, :no
-
-        :owner_ok
+        # The install belongs to the video on the bar by construction (the hook sits on the
+        # bar's own install), so the state's video OBJECT may be a neighbour's preload and
+        # its owner cannot decide: freshness and an agreeing length do (#120 resume).
+        # The install arrives in the seek bar's unit (seconds on this host) while every
+        # engine position is ms: normalise once or no chapter can ever match (#120).
+        invoke-static {p1}, $SKIP_ENGINE_CLASS;->sectScale(Lcom/vk/dto/common/VideoFile;)V
         # Contradiction: the state has no segments, or its video length disagrees with
         # the installed timeline by more than two seconds.
         iget-object v5, p0, $SKIP_STATE_CLASS->segments:$SEGMENT_ARRAY
@@ -2147,8 +2147,20 @@ private fun skipEngineSmali(): String = """
         :cmp
         const-wide/16 v8, 0x7d0
         cmp-long v5, v6, v8
-        # if-gtz = within tolerance, the video object is the truth.
-        if-gtz v5, :no
+        # if-gtz = the timeline and the object agree: the same video, so the install is
+        # adopted whatever its age (an install does not repeat while it plays).
+        if-gtz v5, :ok
+        # A contradiction is only trusted from a fresh install: an old one may belong to
+        # a previous video.
+        invoke-static {}, Landroid/os/SystemClock;->elapsedRealtime()J
+        move-result-wide v0
+        sget-wide v2, $SKIP_ENGINE_CLASS->SECT_AT:J
+        sub-long v0, v0, v2
+        const-wide/32 v2, 0xea60
+        cmp-long v4, v0, v2
+        # if-lez = within the minute window: a fresh install may override the object.
+        if-lez v4, :ok
+        goto :no
 
         :ok
         sget-object v4, $SKIP_ENGINE_CLASS->SECT_SEGS:$SEGMENT_ARRAY
@@ -2165,6 +2177,91 @@ private fun skipEngineSmali(): String = """
         :no
         const/4 v4, 0x0
         return v4
+    .end method
+
+    # Scales the installed timeline to ms, once, anchored to the video duration in ms:
+    # the length only matches the duration raw when the install already is ms, and after
+    # a x1000 when it is seconds. Ambiguous pairs stay untouched and are retried.
+    .method private static sectScale(Lcom/vk/dto/common/VideoFile;)V
+        .registers 16
+
+        sget v0, $SKIP_ENGINE_CLASS->SECT_UNIT:I
+        # if-nez = a unit is already known.
+        if-nez v0, :return
+        if-eqz p0, :return
+        sget v0, $SKIP_ENGINE_CLASS->SECT_MAX:I
+        if-lez v0, :return
+        invoke-interface {p0}, Lcom/vk/dto/common/VideoFile;->getDuration()I
+        move-result v1
+        if-lez v1, :return
+        # v1 = duration ms, v0 = installed length, both compared with the 2 s tolerance.
+        sub-int v2, v1, v0
+        invoke-static {v2}, Ljava/lang/Math;->abs(I)I
+        move-result v2
+        const/16 v3, 0x7d0
+        # if-gt = the install already is ms.
+        if-gt v2, v3, :ms
+        const/16 v3, 0x3e8
+        mul-int/2addr v0, v3
+        sub-int v2, v1, v0
+        invoke-static {v2}, Ljava/lang/Math;->abs(I)I
+        move-result v2
+        const/16 v3, 0x7d0
+        # if-gt = a x1000 makes it the duration: the install is in seconds.
+        if-gt v2, v3, :secs
+        # Neither anchor matches (a neighbour's duration contested the install): a
+        # chaptered video shorter than 100 s in ms is implausible, so a small raw
+        # length is seconds and anything above is ms.
+        const/16 v3, 0x3e8
+        div-int/2addr v0, v3
+        const v3, 0x186a0
+        if-lt v0, v3, :ms
+        goto :secs
+
+        :ms
+        const/4 v0, 0x1
+        sput v0, $SKIP_ENGINE_CLASS->SECT_UNIT:I
+        return-void
+
+        :secs
+        const/4 v0, 0x2
+        sput v0, $SKIP_ENGINE_CLASS->SECT_UNIT:I
+        sget v0, $SKIP_ENGINE_CLASS->SECT_MAX:I
+        const/16 v2, 0x3e8
+        mul-int/2addr v0, v2
+        sput v0, $SKIP_ENGINE_CLASS->SECT_MAX:I
+        sget-object v0, $SKIP_ENGINE_CLASS->SECT_SEGS:$SEGMENT_ARRAY
+        if-eqz v0, :return
+        # The boundary fields are final: the scaled copy is rebuilt, never written into.
+        array-length v1, v0
+        new-array v3, v1, [$SEGMENT_CLASS
+        const/4 v2, 0x0
+        # The scale constant lives in its own pair, outside every object register.
+        const-wide/16 v6, 0x3e8
+
+        :scale
+        if-ge v2, v1, :done
+        aget-object v4, v0, v2
+        if-eqz v4, :next
+        new-instance v8, $SEGMENT_CLASS
+        iget-wide v9, v4, $SEGMENT_CLASS->startMs:J
+        mul-long/2addr v9, v6
+        iget-wide v11, v4, $SEGMENT_CLASS->endMs:J
+        mul-long/2addr v11, v6
+        iget-object v13, v4, $SEGMENT_CLASS->name:Ljava/lang/String;
+        iget v14, v4, $SEGMENT_CLASS->category:I
+        invoke-direct/range {v8 .. v14}, $SEGMENT_CLASS-><init>(JJLjava/lang/String;I)V
+        aput-object v8, v3, v2
+
+        :next
+        add-int/lit8 v2, v2, 0x1
+        goto :scale
+
+        :done
+        sput-object v3, $SKIP_ENGINE_CLASS->SECT_SEGS:$SEGMENT_ARRAY
+
+        :return
+        return-void
     .end method
 
     # The consumption flags of the current install: a new install resets them, so a
@@ -2848,9 +2945,38 @@ private fun skipEngineSmali(): String = """
         move-wide v3, v12
 
         :fb_ok
+        # A fraction that has not moved for five ticks is not the played fill (a neighbour
+        # card's bar): refuse it and fall back to the remembered position (#120 resume).
+        const/4 v5, 0x0
+        iget-wide v6, v14, $SKIP_STATE_CLASS->fbPos:J
+        cmp-long v6, v3, v6
+        # if-eqz = the same value as the last fallback tick.
+        if-eqz v6, :fb_same
+        const/4 v6, 0x0
+        iput v6, v14, $SKIP_STATE_CLASS->fbSame:I
+        # v5 = this tick's position came from a MOVING fraction.
+        const/4 v5, 0x1
+        goto :fb_okay
+
+        :fb_same
+        iget v6, v14, $SKIP_STATE_CLASS->fbSame:I
+        add-int/lit8 v6, v6, 0x1
+        iput v6, v14, $SKIP_STATE_CLASS->fbSame:I
+        const/4 v10, 0x5
+        if-lt v6, v10, :fb_stale
+
+        :fb_okay
+        iput-wide v3, v14, $SKIP_STATE_CLASS->fbPos:J
         const-string v1, "fb ok"
         invoke-static {v1}, $SKIP_ENGINE_CLASS;->log(Ljava/lang/String;)V
         goto :pos_ok
+
+        :fb_stale
+        iput-wide v3, v14, $SKIP_STATE_CLASS->fbPos:J
+        const-string v1, "fb stale"
+        invoke-static {v1}, $SKIP_ENGINE_CLASS;->log(Ljava/lang/String;)V
+        const/4 v5, 0x0
+        goto :fallback
 
         :fb_nobar
         const-string v1, "fb no bar"
@@ -2877,6 +3003,8 @@ private fun skipEngineSmali(): String = """
         invoke-static {v1}, $SKIP_ENGINE_CLASS;->log(Ljava/lang/String;)V
 
         :fallback
+        # v5 = this tick's position is remembered (-1 controller and no moving fraction).
+        const/4 v5, 0x0
         iget-boolean v2, v14, $SKIP_STATE_CLASS->seenPos:Z
         if-eqz v2, :use_last
         const-wide/16 v3, 0x0
@@ -2898,13 +3026,20 @@ private fun skipEngineSmali(): String = """
         const/4 v6, 0x3
         # if-lt = the run is still short: the fallback stands.
         if-lt v2, v6, :pos_live
+        # A moving fraction is a real playhead, whatever the controller says: the state
+        # stays renderable on it instead of going blind (#120 resume).
+        if-nez v5, :pos_live
         iget-boolean v6, v14, $SKIP_STATE_CLASS->sect:Z
         # An installed timeline keeps a long run renderable: if-eqz = no timeline.
         if-eqz v6, :pos_blind
 
         :pos_real
         const/4 v2, 0x0
+        const/4 v5, 0x0
         iput v2, v14, $SKIP_STATE_CLASS->noPos:I
+        # A live report is the truth: the remembered fraction starts over.
+        iput v2, v14, $SKIP_STATE_CLASS->fbSame:I
+        iput-wide v3, v14, $SKIP_STATE_CLASS->fbPos:J
 
         :pos_live
         # A real position report (not the remembered fallback) makes this the healthy

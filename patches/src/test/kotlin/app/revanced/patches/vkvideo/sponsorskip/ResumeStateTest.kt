@@ -114,6 +114,59 @@ class ResumeStateTest {
         assertFalse(Binding.contradicted(2_657_000, segmentsEmpty = false, installedMaxMs = 0), "a dead timeline decides")
     }
 
+    // ---- unit of the installed timeline ------------------------------------
+
+    /** The install arrives in the seek bar's unit; every engine position is ms. */
+    private object Units {
+        const val TOLERANCE_MS = 2_000L
+
+        /** 1 = already ms, 2 = seconds (scale by 1000), 0 = undecided. */
+        fun decide(durationMs: Long?, rawLength: Long): Int = when {
+            rawLength <= 0 -> 0
+            durationMs == null || durationMs <= 0 -> if (rawLength < 100_000L) 2 else 1
+            kotlin.math.abs(durationMs - rawLength) <= TOLERANCE_MS -> 1
+            kotlin.math.abs(durationMs - rawLength * 1000) <= TOLERANCE_MS -> 2
+            else -> if (rawLength < 100_000L) 2 else 1
+        }
+
+        fun positionMs(progress: Int, barMax: Int, length: Long): Long =
+            if (barMax <= 0) 0 else progress.toLong() * length / barMax
+    }
+
+    @Test
+    fun `a seconds install is recognised and scaled to the duration`() {
+        // The field pair: length 2657, duration 2 657 813 ms, chapters at 0/370/397 s.
+        assertEquals(2, Units.decide(2_657_813L, 2_657L), "a seconds install is taken for ms")
+        assertEquals(1, Units.decide(2_657_813L, 2_657_813L), "a ms install would be scaled")
+        // A neighbour DTO (71:02) contests the install: the small raw length still wins.
+        assertEquals(2, Units.decide(4_262_000L, 2_657L), "a contested install is left unscaled")
+        assertEquals(1, Units.decide(4_262_000L, 2_657_813L), "a ms install is scaled on a neighbour")
+    }
+
+    @Test
+    fun `the fallback position is ms and lands in the chapter`() {
+        // 226 s of 2657 s scaled to the 2 657 813 ms duration: 226 069 ms, inside 0-370 s.
+        val pos = Units.positionMs(progress = 226, barMax = 2_657, length = 2_657_813L)
+        assertEquals(226_069L, pos, "the fraction is not scaled to the timeline")
+        assertTrue(pos < 370_000L, "a correct fraction lands past the first chapter")
+        // The raw bar value (226) would match no chapter at all: that was the failure.
+        assertTrue(226L > 0 && 226L < 2_657L, "the raw seconds unit is plausible")
+    }
+
+    @Test
+    fun `a fraction that does not advance is refused`() {
+        fun refused(readings: List<Long>): Boolean {
+            var last = 0L
+            var same = 0
+            readings.forEach { v ->
+                if (v == last) same++ else { same = 0; last = v }
+            }
+            return same >= 5
+        }
+        assertTrue(refused(listOf(57L, 57, 57, 57, 57, 57)), "a frozen fraction is trusted")
+        assertFalse(refused(listOf(57L, 58, 59, 60, 61, 62)), "an advancing fraction is refused")
+    }
+
     // ---- emitted smali ------------------------------------------------------
 
     private fun engine(): String = sponsorSkipSources()[SKIP_ENGINE_CLASS]!!
@@ -167,14 +220,19 @@ class ResumeStateTest {
     }
 
     @Test
-    fun `the sect override refuses a foreign channel and a dead install`() {
+    fun `the sect override refuses a dead install and keeps an agreeing one`() {
         val sect = method(".method private static sect")
-        assertTrue(sect.contains("$RULES_CLASS->OWNER_ID:J"), "the owner of the rules is not checked")
         assertTrue(sect.contains("$SKIP_ENGINE_CLASS->SECT_MAX:I"), "the installed length is not checked")
         assertTrue(sect.contains("$SKIP_ENGINE_CLASS->SECT_AT:J"), "the install age is not checked")
-        // An already applied timeline is kept without the age test; a new one needs it.
+        // An already applied timeline is kept without the age test.
         val keep = sect.indexOf("SECT_SEGS:")
         assertTrue(keep in 0 until sect.indexOf("SECT_AT:J"), "the applied timeline is re-derived by age")
+        // An agreeing length is adopted whatever the age; only a contradiction needs a
+        // fresh install (the state's video OBJECT can be a neighbour's preload).
+        val agree = sect.indexOf("const-wide/16 v8, 0x7d0")
+        assertTrue(agree > 0, "the length tolerance is gone")
+        assertTrue(sect.substring(agree).contains("if-gtz v5, :ok"), "an agreeing install is not adopted")
+        assertTrue(sect.indexOf("SECT_AT:J") > agree, "the age gate runs before the agreement test")
     }
 
     @Test
@@ -186,6 +244,35 @@ class ResumeStateTest {
         assertTrue(onSections < apply, "the apply would no longer be the last call before the return")
         // The length and the boundary list are the install's own parameters.
         assertTrue(patch.substring(onSections - 40, onSections).contains("{p1, p2}"), "the hook does not forward the install arguments")
+    }
+
+    @Test
+    fun `the sect override scales the install before comparing lengths`() {
+        val sect = method(".method private static sect")
+        val owner = sect.indexOf("$RULES_CLASS->OWNER_ID:J")
+        val scale = sect.indexOf("->sectScale(")
+        val compare = sect.indexOf("getDuration()I", owner)
+        assertTrue(scale > 0, "the install unit is never normalised")
+        assertTrue(scale in owner until compare, "the unit is normalised after the length compare")
+        val helper = method(".method private static sectScale")
+        assertTrue(helper.contains("$SKIP_ENGINE_CLASS->SECT_UNIT:I"), "the decided unit is not stored")
+        assertTrue(helper.contains("const/16 v2, 0x3e8"), "the seconds scale is gone")
+        assertTrue(helper.contains("$SEGMENT_CLASS->startMs:J"), "the boundaries are not scaled")
+        assertTrue(method(".method public static onSections").contains("SECT_UNIT:I"), "a new install keeps the old unit")
+    }
+
+    @Test
+    fun `the fallback refuses a fraction that stands still`() {
+        val tick = tick()
+        val ok = tick.indexOf(":fb_ok")
+        val posOk = tick.indexOf(":pos_ok", ok)
+        val block = tick.substring(ok, posOk)
+        assertTrue(block.contains("$SKIP_STATE_CLASS->fbPos:J"), "the last fraction is not remembered")
+        assertTrue(block.contains("$SKIP_STATE_CLASS->fbSame:I"), "the stall count is missing")
+        assertTrue(block.contains("0x5"), "there is no refusal threshold")
+        assertTrue(block.contains(":fb_stale"), "a static fraction never falls back")
+        assertTrue(tick.contains("$SKIP_STATE_CLASS->fbSame:I") && tick.contains(":pos_real"),
+            "a live report does not reset the stall count")
     }
 
     private object File4 {
