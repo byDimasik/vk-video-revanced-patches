@@ -1143,15 +1143,16 @@ private fun skipEngineSmali(): String = """
     # feed card (a hook burst after a wake) claim the player's frame via a neighbour's
     # stale surface (#120 resume).
     .method private static posOrSurface($SKIP_STATE_CLASS;)Z
-        .registers 5
+        # p0 lives in v7: the -1 constant is a wide pair and must not clobber it.
+        .registers 8
 
         if-eqz p0, :no
         iget-object v0, p0, $SKIP_STATE_CLASS->controller:Lp73/a;
         if-eqz v0, :no
         invoke-interface {v0}, Lp73/a;->getPosition()J
-        move-result-wide v1
-        const-wide/16 v3, -0x1
-        cmp-long v1, v1, v3
+        move-result-wide v2
+        const-wide/16 v4, -0x1
+        cmp-long v1, v2, v4
         # A zero compare IS minus one: an unavailable position falls back to the surface.
         if-eqz v1, :surface
         const/4 v1, 0x1
@@ -1292,6 +1293,23 @@ private fun skipEngineSmali(): String = """
         invoke-static {v0}, $SKIP_ENGINE_CLASS;->log(Ljava/lang/String;)V
 
         :return
+        return-void
+    .end method
+
+    # TEMP: identity of a value, or a null marker.
+    .method public static objlog(Ljava/lang/Object;)V
+        .registers 3
+
+        if-eqz p0, :have
+        const-string v0, "obj null"
+        invoke-static {v0}, $SKIP_ENGINE_CLASS;->log(Ljava/lang/String;)V
+        return-void
+
+        :have
+        invoke-virtual {p0}, Ljava/lang/Object;->hashCode()I
+        move-result v1
+        const-string v0, "obj h"
+        invoke-static {v0, v1}, $SKIP_ENGINE_CLASS;->logInt(Ljava/lang/String;I)V
         return-void
     .end method
 
@@ -1458,6 +1476,13 @@ private fun skipEngineSmali(): String = """
         # as a long pair by the classify range invoke.
         invoke-static {v0}, $SKIP_ENGINE_CLASS;->videoOf(Lp73/a;)Lcom/vk/dto/common/VideoFile;
         move-result-object v9
+        # The field can already be gone again (a release racing the hook): the hand-off
+        # argument is then the only video this state has, and a state without one can
+        # never load its segments (#120 resume).
+        if-nez v9, :seed_video
+        move-object v9, v1
+
+        :seed_video
         iput-object v9, v10, $SKIP_STATE_CLASS->video:Lcom/vk/dto/common/VideoFile;
         invoke-static {v0, v9}, $SKIP_ENGINE_CLASS;->rememberVideo(Lp73/a;Lcom/vk/dto/common/VideoFile;)V
         invoke-static {}, Landroid/os/SystemClock;->elapsedRealtime()J
@@ -1956,8 +1981,11 @@ private fun skipEngineSmali(): String = """
         move-result v5
         if-eqz v5, :advance
         iget-wide v6, v13, Lqr7/g;->a:J
-        # if-ltz is "below": a negative start is dropped.
-        if-ltz v6, :advance
+        # A wide pair is not an int: compare, then branch on the result.
+        const-wide/16 v10, 0x0
+        cmp-long v5, v6, v10
+        # if-gez is "below zero": a negative start is dropped.
+        if-gez v5, :advance
         cmp-long v5, v6, v2
         # if-ltz = at or past the length: dropped.
         if-ltz v5, :advance
@@ -2056,7 +2084,7 @@ private fun skipEngineSmali(): String = """
     # denies (or a state with no segments at all) proves the object is a neighbour's
     # preload; the state then renders and evaluates on the installed timeline (#120).
     .method private static sect($SKIP_STATE_CLASS;Lcom/vk/dto/common/VideoFile;)Z
-        .registers 12
+        .registers 14
 
         if-eqz p0, :no
         sget-object v4, $SKIP_ENGINE_CLASS->SECT_SEGS:$SEGMENT_ARRAY
@@ -2078,8 +2106,8 @@ private fun skipEngineSmali(): String = """
         goto :no
 
         :fresh
-        sget v2, $SKIP_ENGINE_CLASS->SECT_MAX:I
-        if-lez v2, :no
+        sget v4, $SKIP_ENGINE_CLASS->SECT_MAX:I
+        if-lez v4, :no
         # The installed list carries chapter names only, so the owner must be the one the
         # rules are written for; the video object's owner survives a neighbour preload.
         if-nez p1, :owner_ok
@@ -2087,10 +2115,10 @@ private fun skipEngineSmali(): String = """
         move-result-object v5
         if-eqz v5, :no
         invoke-virtual {v5}, Lcom/vk/dto/common/id/UserId;->c()J
-        move-result-wide v5
-        sget-wide v7, $RULES_CLASS->OWNER_ID:J
-        cmp-long v4, v5, v7
-        if-nez v4, :no
+        move-result-wide v6
+        sget-wide v8, $RULES_CLASS->OWNER_ID:J
+        cmp-long v5, v6, v8
+        if-nez v5, :no
 
         :owner_ok
         # Contradiction: the state has no segments, or its video length disagrees with
@@ -2102,24 +2130,25 @@ private fun skipEngineSmali(): String = """
         if-eqz p1, :ok
         invoke-interface {p1}, Lcom/vk/dto/common/VideoFile;->getDuration()I
         move-result v5
-        int-to-long v5, v5
-        const-wide/16 v6, 0x3e8
-        mul-long/2addr v5, v6
-        int-to-long v2, v2
-        sub-long v5, v5, v2
-        const-wide/16 v6, 0x0
-        cmp-long v4, v5, v6
-        if-gez v4, :abs
+        int-to-long v6, v5
+        const-wide/16 v8, 0x3e8
+        mul-long/2addr v6, v8
+        sget v5, $SKIP_ENGINE_CLASS->SECT_MAX:I
+        int-to-long v8, v5
+        sub-long v6, v6, v8
+        const-wide/16 v8, 0x0
+        cmp-long v5, v6, v8
+        if-gez v5, :abs
         goto :cmp
 
         :abs
-        neg-long v5, v5
+        neg-long v6, v6
 
         :cmp
-        const-wide/16 v6, 0x7d0
-        cmp-long v4, v5, v6
+        const-wide/16 v8, 0x7d0
+        cmp-long v5, v6, v8
         # if-gtz = within tolerance, the video object is the truth.
-        if-gtz v4, :no
+        if-gtz v5, :no
 
         :ok
         sget-object v4, $SKIP_ENGINE_CLASS->SECT_SEGS:$SEGMENT_ARRAY
@@ -2127,8 +2156,8 @@ private fun skipEngineSmali(): String = """
         invoke-static {}, $SKIP_ENGINE_CLASS;->sectUses()[Z
         move-result-object v4
         iput-object v4, p0, $SKIP_STATE_CLASS->consumed:[Z
-        sget v2, $SKIP_ENGINE_CLASS->SECT_MAX:I
-        iput v2, p0, $SKIP_STATE_CLASS->sectMax:I
+        sget v4, $SKIP_ENGINE_CLASS->SECT_MAX:I
+        iput v4, p0, $SKIP_STATE_CLASS->sectMax:I
         const/4 v4, 0x1
         iput-boolean v4, p0, $SKIP_STATE_CLASS->sect:Z
         return v4
@@ -2140,6 +2169,29 @@ private fun skipEngineSmali(): String = """
 
     # The consumption flags of the current install: a new install resets them, so a
     # chip already taken on this timeline cannot be taken twice (#89 semantics kept).
+    # Re-sizes the consumption flags to the list the state now carries.
+    .method private static heal($SKIP_STATE_CLASS;)V
+        .registers 6
+
+        if-eqz p0, :return
+        iget-object v0, p0, $SKIP_STATE_CLASS->segments:$SEGMENT_ARRAY
+        if-eqz v0, :return
+        # if-ltz is "below": an empty list has nothing to size against.
+        array-length v1, v0
+        new-array v2, v1, [Z
+        iget-object v3, p0, $SKIP_STATE_CLASS->consumed:[Z
+        if-eqz v3, :store
+        array-length v4, v3
+        if-eq v1, v4, :store
+        return-void
+
+        :store
+        iput-object v2, p0, $SKIP_STATE_CLASS->consumed:[Z
+
+        :return
+        return-void
+    .end method
+
     .method private static sectUses()[Z
         .registers 6
 
@@ -2454,8 +2506,22 @@ private fun skipEngineSmali(): String = """
         invoke-static {v1}, $SKIP_ENGINE_CLASS;->live($SKIP_STATE_CLASS;)Z
         move-result v2
         if-nez v2, :lost
+        # An incumbent with nothing to draw must never hold the frame against a
+        # challenger that has segments: a resume leaves the broken (segment-less) state
+        # ACTIVE while the rebuilt player state has the list (#120 resume).
+        iget-object v3, v1, $SKIP_STATE_CLASS->segments:$SEGMENT_ARRAY
+        if-eqz v3, :grace
+        array-length v3, v3
+        if-eqz v3, :grace
+        iget-object v3, v14, $SKIP_STATE_CLASS->segments:$SEGMENT_ARRAY
+        if-eqz v3, :lost
+        array-length v3, v3
+        if-eqz v3, :lost
+        goto :reclaim
+
         # Grace for a fresh hand-off: a state built a moment ago has not had its first
         # position report yet, so an older live leftover must not dethrone it.
+        :grace
         invoke-static {}, Landroid/os/SystemClock;->elapsedRealtime()J
         move-result-wide v3
         iget-wide v5, v1, $SKIP_STATE_CLASS->bornMs:J
@@ -2484,7 +2550,14 @@ private fun skipEngineSmali(): String = """
         # episodes arrive, or until the hand-off's grace deadline passes.
         invoke-static {v0}, $SKIP_ENGINE_CLASS;->videoOf(Lp73/a;)Lcom/vk/dto/common/VideoFile;
         move-result-object v1
+        # A controller without a video (a released or re-built player after a wake) still
+        # has the state's own video: without this fallback the state can never load and
+        # hides forever (#120 resume).
+        if-nez v1, :have_video
+        iget-object v1, v14, $SKIP_STATE_CLASS->video:Lcom/vk/dto/common/VideoFile;
         if-eqz v1, :no_video
+
+        :have_video
         # A hand-off publishes the new video off the main thread, so a tick can observe it
         # before the state is rebuilt. Without this compare the old video's non-empty
         # segments survive and the flags are sized for the new (possibly empty) list, which
@@ -2550,6 +2623,18 @@ private fun skipEngineSmali(): String = """
         iput-boolean v2, v14, $SKIP_STATE_CLASS->loadTried:Z
         invoke-static {v1}, $SKIP_ENGINE_CLASS;->segmentsFor(Lcom/vk/dto/common/VideoFile;)$SEGMENT_ARRAY
         move-result-object v2
+        array-length v4, v2
+        const-string v5, "load n"
+        invoke-static {v5, v4}, $SKIP_ENGINE_CLASS;->logInt(Ljava/lang/String;I)V
+        # TEMP: where the list starts.
+        if-eqz v4, :no_first
+        const/4 v5, 0x0
+        aget-object v5, v2, v5
+        iget-wide v4, v5, $SEGMENT_CLASS->startMs:J
+        long-to-int v4, v4
+        const-string v5, "load first"
+        invoke-static {v5, v4}, $SKIP_ENGINE_CLASS;->logInt(Ljava/lang/String;I)V
+        :no_first
         iput-object v2, v14, $SKIP_STATE_CLASS->segments:$SEGMENT_ARRAY
         invoke-static {v1}, $SKIP_ENGINE_CLASS;->usesFor(Lcom/vk/dto/common/VideoFile;)[Z
         move-result-object v2
@@ -2601,6 +2686,20 @@ private fun skipEngineSmali(): String = """
         # button itself (a handoff detaches the surface while the button survives).
         :no_reload
         const/4 v1, 0x0
+        # TEMP: the segment count the ticking state carries.
+        iget-object v2, v14, $SKIP_STATE_CLASS->segments:$SEGMENT_ARRAY
+        if-eqz v2, :nr_ok
+        array-length v2, v2
+        goto :nr_log
+        :nr_ok
+        const/4 v2, 0x0
+        :nr_log
+        const-string v3, "segs"
+        invoke-static {v3, v2}, $SKIP_ENGINE_CLASS;->logInt(Ljava/lang/String;I)V
+        invoke-virtual {v14}, Ljava/lang/Object;->hashCode()I
+        move-result v11
+        const-string v12, "segs st"
+        invoke-static {v12, v11}, $SKIP_ENGINE_CLASS;->logInt(Ljava/lang/String;I)V
         invoke-static {v0}, $SKIP_ENGINE_CLASS;->surfaceOf(Lp73/a;)Landroid/view/View;
         move-result-object v2
         if-eqz v2, :no_k
@@ -2911,6 +3010,13 @@ private fun skipEngineSmali(): String = """
 
         :live
         invoke-static {v14}, $SKIP_ENGINE_CLASS;->dbgState($SKIP_STATE_CLASS;)V
+        # TEMP
+        invoke-virtual {v14}, Ljava/lang/Object;->hashCode()I
+        move-result v11
+        const-string v12, "live st"
+        invoke-static {v12, v11}, $SKIP_ENGINE_CLASS;->logInt(Ljava/lang/String;I)V
+        iget-object v11, v14, $SKIP_STATE_CLASS->segments:$SEGMENT_ARRAY
+        invoke-static {v11}, $SKIP_ENGINE_CLASS;->objlog(Ljava/lang/Object;)V
         invoke-static {v14}, $SKIP_BUTTON_CLASS;->onPage($SKIP_STATE_CLASS;)Z
         move-result v2
         const-string v6, "page"
@@ -2958,20 +3064,29 @@ private fun skipEngineSmali(): String = """
 
         const/4 v14, -0x1
         if-eqz p0, :hidden
+        # TEMP
+        iget-object v0, p0, $SKIP_STATE_CLASS->segments:$SEGMENT_ARRAY
+        invoke-static {v0}, $SKIP_ENGINE_CLASS;->objlog(Ljava/lang/Object;)V
         iget-object v0, p0, $SKIP_STATE_CLASS->controller:Lp73/a;
         if-eqz v0, :hidden
         # onSeek walks every state in the map, superseded ones included: only the active
         # state of this controller over an attached view may render (live, no ownership).
         invoke-static {p0}, $SKIP_BUTTON_CLASS;->owns($SKIP_STATE_CLASS;)Z
         move-result v3
+        const-string v4, "e owns"
+        invoke-static {v4, v3}, $SKIP_ENGINE_CLASS;->logInt(Ljava/lang/String;I)V
         if-eqz v3, :hidden
         # Off the page nothing may be armed: a feed card or the minimized chip neither
         # shows nor auto-skips (#97).
         invoke-static {p0}, $SKIP_BUTTON_CLASS;->onPage($SKIP_STATE_CLASS;)Z
         move-result v3
+        const-string v4, "e page"
+        invoke-static {v4, v3}, $SKIP_ENGINE_CLASS;->logInt(Ljava/lang/String;I)V
         if-eqz v3, :hidden
         invoke-static {}, $BEHAVIOR_STORE_CLASS;->isEnabled()Z
         move-result v3
+        const-string v4, "e on"
+        invoke-static {v4, v3}, $SKIP_ENGINE_CLASS;->logInt(Ljava/lang/String;I)V
         if-eqz v3, :hidden
         invoke-interface {v0}, Lp73/a;->getPosition()J
         move-result-wide v1
@@ -3021,11 +3136,27 @@ private fun skipEngineSmali(): String = """
         iget-wide v1, p0, $SKIP_STATE_CLASS->lastPosMs:J
 
         :have_pos
+        # TEMP: which state, and does it carry a list at all.
+        invoke-virtual {p0}, Ljava/lang/Object;->hashCode()I
+        move-result v3
+        const-string v4, "e state"
+        invoke-static {v4, v3}, $SKIP_ENGINE_CLASS;->logInt(Ljava/lang/String;I)V
+        # An engine bug must degrade to a hidden chip, never to a crash: a state can be
+        # observed between its segment clear and the reload of either source (#120).
         iget-object v3, p0, $SKIP_STATE_CLASS->segments:$SEGMENT_ARRAY
+        if-eqz v3, :hidden
+        invoke-static {v3}, $SKIP_ENGINE_CLASS;->objlog(Ljava/lang/Object;)V
         array-length v4, v3
         iget-object v5, p0, $SKIP_STATE_CLASS->consumed:[Z
+        if-eqz v5, :hidden
+        array-length v6, v5
+        # The flags must belong to THIS list: the two sources can swap between ticks.
+        if-ne v4, v6, :guard
         const/4 v6, 0x0
         const/4 v7, -0x1
+        # TEMP
+        const-string v12, "scan len"
+        invoke-static {v12, v4}, $SKIP_ENGINE_CLASS;->logInt(Ljava/lang/String;I)V
 
         :scan
         if-ge v6, v4, :scanned
@@ -3033,6 +3164,13 @@ private fun skipEngineSmali(): String = """
         if-nez v8, :next
         aget-object v9, v3, v6
         iget-wide v10, v9, $SEGMENT_CLASS->startMs:J
+        # TEMP: the first entries of the list against the position.
+        const/4 v12, 0x3
+        if-ge v6, v12, :dbg_skip
+        const-string v12, "s0 st"
+        long-to-int v13, v10
+        invoke-static {v12, v13}, $SKIP_ENGINE_CLASS;->logInt(Ljava/lang/String;I)V
+        :dbg_skip
         const-wide/16 v12, 0x2ee
         add-long v12, v1, v12
         cmp-long v8, v12, v10
@@ -3054,6 +3192,11 @@ private fun skipEngineSmali(): String = """
         if-ltz v7, :hidden
         aget-object v9, v3, v7
         iget v8, v9, $SEGMENT_CLASS->category:I
+        # TEMP diagnostics: which entry matched and how it classified.
+        const-string v12, "eval idx"
+        invoke-static {v12, v7}, $SKIP_ENGINE_CLASS;->logInt(Ljava/lang/String;I)V
+        const-string v12, "eval cat"
+        invoke-static {v12, v8}, $SKIP_ENGINE_CLASS;->logInt(Ljava/lang/String;I)V
         if-ltz v8, :hidden
         invoke-static {v8}, $BEHAVIOR_STORE_CLASS;->getBehavior(I)I
         move-result v8
@@ -3093,6 +3236,16 @@ private fun skipEngineSmali(): String = """
         :auto
         invoke-static {p0}, $SKIP_BUTTON_CLASS;->hide($SKIP_STATE_CLASS;)V
         return v7
+
+        :guard
+        # TEMP diagnostics: the two lengths must belong to each other.
+        const-string v14, "guard segs"
+        invoke-static {v14, v4}, $SKIP_ENGINE_CLASS;->logInt(Ljava/lang/String;I)V
+        const-string v14, "guard use"
+        invoke-static {v14, v6}, $SKIP_ENGINE_CLASS;->logInt(Ljava/lang/String;I)V
+        const/4 v14, -0x1
+        invoke-static {p0}, $SKIP_BUTTON_CLASS;->hide($SKIP_STATE_CLASS;)V
+        return v14
 
         :hidden
         invoke-static {p0}, $SKIP_BUTTON_CLASS;->hide($SKIP_STATE_CLASS;)V

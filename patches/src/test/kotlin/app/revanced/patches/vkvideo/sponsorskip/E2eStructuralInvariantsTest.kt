@@ -746,7 +746,9 @@ class E2eStructuralInvariantsTest {
     fun `evaluate holds the chip while the position is inside the gate`() {
         val evaluate = evaluate()
         val gate = gateRead(evaluate, "v1")
-        assertTrue(gate < evaluate.indexOf(smali("->segments:")), "the gate runs after the scan")
+        // The segment work starts at the have_pos label (the engine may already look at the
+        // list before the gate for its null guard): the gate must still precede it.
+        assertTrue(gate < evaluate.indexOf(":have_pos"), "the gate runs after the scan")
         // Holding is the shared :hidden arm, so no segment is matched or skipped.
         val hold = evaluate.substring(gate).substringBefore(smali("->segments:"))
         assertTrue(hold.contains(":hidden"), "the unsettled position does not hide")

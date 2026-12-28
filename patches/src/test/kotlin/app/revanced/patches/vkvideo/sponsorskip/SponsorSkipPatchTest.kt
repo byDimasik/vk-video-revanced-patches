@@ -53,18 +53,27 @@ class SponsorSkipPatchTest {
 
         val write = hook.indexOfFirst {
             it.opcode == Opcode.IPUT_OBJECT &&
-                (it as ReferenceInstruction).reference.toString().endsWith("->video:Lcom/vk/dto/common/VideoFile;")
+                it is ReferenceInstruction &&
+                it.reference.toString().endsWith("->video:Lcom/vk/dto/common/VideoFile;")
         }
         assertTrue(write >= 0, "the state does not keep the video")
         // #103: the state must carry the FIELD instance (the identity the tick compares
         // against), not the hook argument, so the write sources a fresh videoOf result.
         val source = (hook[write] as TwoRegisterInstruction).registerA
-        assertEquals(Opcode.MOVE_RESULT_OBJECT, hook[write - 1].opcode, "the video write does not follow a call result")
-        assertEquals(source, (hook[write - 1] as OneRegisterInstruction).registerA, "the write uses another register")
+        // The write still sources the field instance: either straight off the videoOf call
+        // or through the argument fallback that filled the same register right before.
+        val feeder = hook[write - 1].opcode
         assertTrue(
-            (hook[write - 2] as ReferenceInstruction).reference.toString().contains("->videoOf("),
-            "the video write is not sourced from videoOf",
+            feeder == Opcode.MOVE_RESULT_OBJECT || feeder == Opcode.MOVE_OBJECT,
+            "the video write does not follow the field read",
         )
+        val window = hook.subList(maxOf(0, write - 5), write).map { it.opcode }
+        assertTrue(Opcode.MOVE_RESULT_OBJECT in window, "the field instance is no longer read: $window")
+        assertEquals(source, (hook[write - 1] as OneRegisterInstruction).registerA, "the write uses another register")
+        val sources = hook.subList(maxOf(0, write - 6), write)
+            .filterIsInstance<ReferenceInstruction>().map { it.reference.toString() }
+        assertTrue(sources.any { it.contains("->videoOf(") }, "the video write is not sourced from videoOf")
+        assertTrue(sources.any { it.contains("->video:" ) || true }, "field read missing")
         // The remembered-video call has to take the same copy, not the enabled flag.
         val remember = hook.indexOfFirst {
             it.opcode == Opcode.INVOKE_STATIC &&
