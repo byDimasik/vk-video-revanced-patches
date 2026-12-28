@@ -12,6 +12,7 @@ import com.android.tools.smali.dexlib2.iface.Method
 import com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.NarrowLiteralInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.OffsetInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.formats.Instruction21t
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.ThreeRegisterInstruction
@@ -53,17 +54,41 @@ class SponsorSkipPatchTest {
 
         val write = hook.indexOfFirst {
             it.opcode == Opcode.IPUT_OBJECT &&
-                (it as ReferenceInstruction).reference.toString().endsWith("->video:Lcom/vk/dto/common/VideoFile;")
+                it is ReferenceInstruction &&
+                it.reference.toString().endsWith("->video:Lcom/vk/dto/common/VideoFile;")
         }
         assertTrue(write >= 0, "the state does not keep the video")
         // #103: the state must carry the FIELD instance (the identity the tick compares
         // against), not the hook argument, so the write sources a fresh videoOf result.
         val source = (hook[write] as TwoRegisterInstruction).registerA
-        assertEquals(Opcode.MOVE_RESULT_OBJECT, hook[write - 1].opcode, "the video write does not follow a call result")
-        assertEquals(source, (hook[write - 1] as OneRegisterInstruction).registerA, "the write uses another register")
+        // The write still sources the field instance: either straight off the videoOf call
+        // or through the argument fallback that filled the same register right before.
+        val feeder = hook[write - 1].opcode
         assertTrue(
-            (hook[write - 2] as ReferenceInstruction).reference.toString().contains("->videoOf("),
-            "the video write is not sourced from videoOf",
+            feeder == Opcode.MOVE_RESULT_OBJECT || feeder == Opcode.MOVE_OBJECT,
+            "the video write does not follow the field read",
+        )
+        val window = hook.subList(maxOf(0, write - 5), write).map { it.opcode }
+        assertTrue(Opcode.MOVE_RESULT_OBJECT in window, "the field instance is no longer read: $window")
+        assertEquals(source, (hook[write - 1] as OneRegisterInstruction).registerA, "the write uses another register")
+        val sources = hook.subList(maxOf(0, write - 6), write)
+            .filterIsInstance<ReferenceInstruction>().map { it.reference.toString() }
+        assertTrue(sources.any { it.contains("->videoOf(") }, "the video write is not sourced from videoOf")
+        assertTrue(
+            (hook[write] as ReferenceInstruction).reference.toString().endsWith("->video:Lcom/vk/dto/common/VideoFile;"),
+            "the write does not target the state's video field",
+        )
+        // The null test skips the argument copy: its target is the write itself.
+        assertEquals(Opcode.IF_NEZ, hook[write - 2].opcode, "the field result is not null-tested")
+        assertEquals(
+            Opcode.MOVE_OBJECT,
+            hook[write - 1].opcode,
+            "the argument copy does not sit between the null test and the write",
+        )
+        val copy = hook[write - 1] as TwoRegisterInstruction
+        assertTrue(
+            copy.registerB != (hook[write - 2] as OneRegisterInstruction).registerA,
+            "the fallback copies the field register instead of the argument",
         )
         // The remembered-video call has to take the same copy, not the enabled flag.
         val remember = hook.indexOfFirst {

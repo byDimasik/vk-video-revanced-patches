@@ -746,7 +746,9 @@ class E2eStructuralInvariantsTest {
     fun `evaluate holds the chip while the position is inside the gate`() {
         val evaluate = evaluate()
         val gate = gateRead(evaluate, "v1")
-        assertTrue(gate < evaluate.indexOf(smali("->segments:")), "the gate runs after the scan")
+        // The segment work starts at the have_pos label (the engine may already look at the
+        // list before the gate for its null guard): the gate must still precede it.
+        assertTrue(gate < evaluate.indexOf(":have_pos"), "the gate runs after the scan")
         // Holding is the shared :hidden arm, so no segment is matched or skipped.
         val hold = evaluate.substring(gate).substringBefore(smali("->segments:"))
         assertTrue(hold.contains(":hidden"), "the unsettled position does not hide")
@@ -944,12 +946,12 @@ class E2eStructuralInvariantsTest {
         assertTrue(cur in 0 until reclaim.range.first, "the reclaim path sits before the ownership gate")
         assertTrue(reclaim.range.first < lost, "the reclaim label does not precede :lost")
         val block = tick.substring(cur, lost)
-        val steps = Regex("""(?:invoke-static \{v14\}, \S+;->live\(|sget-object v\d+, \S+;->ACTIVE:|invoke-static \{v\d+\}, \S+;->live\(|->bornMs:J|if-\w+ v\d+, :reclaim)""")
+        val steps = Regex("""(?:invoke-static \{v14\}, \S+;->posOrSurface\(|sget-object v\d+, \S+;->ACTIVE:|invoke-static \{v\d+\}, \S+;->live\(|->bornMs:J|if-\w+ v\d+, :reclaim)""")
             .findAll(block).map { it.value }.toList()
         // A dead challenger loses; a live one wins from a null or dead ACTIVE; a live
         // incumbent loses only to a build older than the grace.
         assertTrue(steps.size >= 5, "the reclaim decision lost a step: $steps")
-        assertTrue(Regex("""invoke-static \{v14\}, \S+;->live\(\S+\)Z\s+move-result v\d+\s+if-eqz v\d+, :lost""").containsMatchIn(block), "a dead challenger still takes ownership")
+        assertTrue(Regex("""invoke-static \{v14\}, \S+;->posOrSurface\(\S+\)Z\s+move-result v\d+\s+if-eqz v\d+, :lost""").containsMatchIn(block), "a challenger with no position and no resolved surface still takes ownership")
         assertTrue(Regex("""sget-object v\d+, \S+;->ACTIVE:\S+\s+if-eqz v\d+, :reclaim""").containsMatchIn(block), "a null ACTIVE is not reclaimed from")
         assertTrue(Regex("""invoke-static \{v\d+\}, \S+;->live\(\S+\)Z\s+move-result v\d+\s+if-nez v\d+, :lost""").containsMatchIn(block), "a live incumbent no longer keeps ownership")
         assertTrue(Regex("""sub-long v\d+, v\d+, v\d+[\s\S]*?cmp-long v\d+, v\d+, v\d+[\s\S]*?if-ltz v\d+, :lost""").containsMatchIn(block), "the fresh hand-off grace is gone or inverted")

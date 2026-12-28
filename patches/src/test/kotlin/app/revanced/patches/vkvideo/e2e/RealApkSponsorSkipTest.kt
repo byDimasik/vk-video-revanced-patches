@@ -118,9 +118,10 @@ class RealApkSponsorSkipTest {
         )
         val evaluateMethod = engine.methods.first { it.name == "evaluate" }
         assertEquals(
-            4,
+            5,
             evaluateMethod.implementation!!.instructions.count { it.opcode == Opcode.RETURN },
-            "evaluate must keep exactly the four exit paths",
+            // The fifth exit is the guard: a null or mis-sized segment list hides instead of crashing.
+            "evaluate must keep exactly the five exit paths",
         )
 
         val seekInstructions = seek.method.getInstructions()
