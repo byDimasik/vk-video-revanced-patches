@@ -139,7 +139,7 @@ class ResumeStateTest {
         assertTrue(gate.contains("noPos:I"), "the blind gate does not read the run")
         assertTrue(gate.contains("->sect:Z"), "the gate does not exempt the installed timeline")
         assertTrue(gate.contains("if-lt v2, v6, :pos_live"), "the gate is not a run threshold")
-        assertTrue(gate.contains("if-nez v6, :pos_blind"), "the gate cannot reach the blind branch")
+        assertTrue(gate.contains("if-eqz v6, :pos_blind"), "the gate cannot reach the blind branch (no timeline)")
     }
 
     @Test

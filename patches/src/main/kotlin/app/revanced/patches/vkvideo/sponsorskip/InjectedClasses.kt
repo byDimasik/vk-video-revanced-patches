@@ -1984,11 +1984,11 @@ private fun skipEngineSmali(): String = """
         # A wide pair is not an int: compare, then branch on the result.
         const-wide/16 v10, 0x0
         cmp-long v5, v6, v10
-        # if-gez is "below zero": a negative start is dropped.
-        if-gez v5, :advance
-        cmp-long v5, v6, v2
-        # if-ltz = at or past the length: dropped.
+        # if-ltz is "below zero": a negative start is dropped.
         if-ltz v5, :advance
+        cmp-long v5, v6, v2
+        # if-gez = at or past the length: dropped.
+        if-gez v5, :advance
         const-wide/16 v8, 0x0
         move-object v10, v12
         const/4 v11, -0x1
@@ -2005,8 +2005,8 @@ private fun skipEngineSmali(): String = """
         move-result v0
         if-eqz v0, :log
         const/16 v5, 0x1f4
-        # if-gt = above the cap: clamp.
-        if-gt v0, v5, :sized
+        # if-le = at or below the cap: the count stays.
+        if-le v0, v5, :sized
         move v0, v5
 
         :sized
@@ -2101,8 +2101,8 @@ private fun skipEngineSmali(): String = """
         sub-long v0, v0, v2
         const-wide/32 v2, 0xea60
         cmp-long v4, v0, v2
-        # if-gtz = older than the minute window: another install has not come, stale.
-        if-gtz v4, :fresh
+        # if-lez = within the minute window; past it another install has not come.
+        if-lez v4, :fresh
         goto :no
 
         :fresh
@@ -2110,7 +2110,7 @@ private fun skipEngineSmali(): String = """
         if-lez v4, :no
         # The installed list carries chapter names only, so the owner must be the one the
         # rules are written for; the video object's owner survives a neighbour preload.
-        if-nez p1, :owner_ok
+        if-eqz p1, :owner_ok
         invoke-interface {p1}, Lcom/vk/dto/common/VideoFile;->P0()Lcom/vk/dto/common/id/UserId;
         move-result-object v5
         if-eqz v5, :no
@@ -2138,7 +2138,7 @@ private fun skipEngineSmali(): String = """
         sub-long v6, v6, v8
         const-wide/16 v8, 0x0
         cmp-long v5, v6, v8
-        if-gez v5, :abs
+        if-ltz v5, :abs
         goto :cmp
 
         :abs
@@ -2202,7 +2202,7 @@ private fun skipEngineSmali(): String = """
         invoke-virtual {v1, v0}, Ljava/util/HashMap;->get(Ljava/lang/Object;)Ljava/lang/Object;
         move-result-object v2
         check-cast v2, [Z
-        if-nez v2, :store
+        if-eqz v2, :store
         monitor-exit v1
         return-object v2
 
@@ -2605,7 +2605,7 @@ private fun skipEngineSmali(): String = """
         # video object's flag array is sized for ITS segment list and would misalign.
         sget-object v2, $SKIP_ENGINE_CLASS->SECT_SEGS:$SEGMENT_ARRAY
         iget-object v4, v14, $SKIP_STATE_CLASS->segments:$SEGMENT_ARRAY
-        if-ne v2, v4, :loaded_sect
+        if-eq v2, v4, :loaded_sect
         invoke-static {v1}, $SKIP_ENGINE_CLASS;->usesFor(Lcom/vk/dto/common/VideoFile;)[Z
         move-result-object v2
         goto :loaded_done
@@ -2779,7 +2779,7 @@ private fun skipEngineSmali(): String = """
         # The bar lookup root is the state's own surface, else the last attached view;
         # it must not be written back to state.view, or a preload would look attached.
         iget-object v1, v14, $SKIP_STATE_CLASS->view:Landroid/view/View;
-        if-nez v1, :fb_root
+        if-eqz v1, :fb_root
         goto :fb_find
 
         :fb_root
@@ -2899,7 +2899,8 @@ private fun skipEngineSmali(): String = """
         # if-lt = the run is still short: the fallback stands.
         if-lt v2, v6, :pos_live
         iget-boolean v6, v14, $SKIP_STATE_CLASS->sect:Z
-        if-nez v6, :pos_blind
+        # An installed timeline keeps a long run renderable: if-eqz = no timeline.
+        if-eqz v6, :pos_blind
 
         :pos_real
         const/4 v2, 0x0
@@ -2909,8 +2910,6 @@ private fun skipEngineSmali(): String = """
         # A real position report (not the remembered fallback) makes this the healthy
         # state the next blind tick falls back to; salute() also demands segments.
         invoke-static {v14}, $SKIP_ENGINE_CLASS;->salute($SKIP_STATE_CLASS;)V
-        const/4 v2, 0x0
-        iput v2, v14, $SKIP_STATE_CLASS->noPos:I
         const/4 v2, 0x1
         iput-boolean v2, v14, $SKIP_STATE_CLASS->seenPos:Z
         const/4 v5, 0x1
