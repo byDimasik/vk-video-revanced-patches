@@ -12,6 +12,7 @@ import com.android.tools.smali.dexlib2.iface.Method
 import com.android.tools.smali.dexlib2.iface.instruction.FiveRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.NarrowLiteralInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.OffsetInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.formats.Instruction21t
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.ThreeRegisterInstruction
@@ -73,7 +74,22 @@ class SponsorSkipPatchTest {
         val sources = hook.subList(maxOf(0, write - 6), write)
             .filterIsInstance<ReferenceInstruction>().map { it.reference.toString() }
         assertTrue(sources.any { it.contains("->videoOf(") }, "the video write is not sourced from videoOf")
-        assertTrue(sources.any { it.contains("->video:" ) || true }, "field read missing")
+        assertTrue(
+            (hook[write] as ReferenceInstruction).reference.toString().endsWith("->video:Lcom/vk/dto/common/VideoFile;"),
+            "the write does not target the state's video field",
+        )
+        // The null test skips the argument copy: its target is the write itself.
+        assertEquals(Opcode.IF_NEZ, hook[write - 2].opcode, "the field result is not null-tested")
+        assertEquals(
+            Opcode.MOVE_OBJECT,
+            hook[write - 1].opcode,
+            "the argument copy does not sit between the null test and the write",
+        )
+        val copy = hook[write - 1] as TwoRegisterInstruction
+        assertTrue(
+            copy.registerB != (hook[write - 2] as OneRegisterInstruction).registerA,
+            "the fallback copies the field register instead of the argument",
+        )
         // The remembered-video call has to take the same copy, not the enabled flag.
         val remember = hook.indexOfFirst {
             it.opcode == Opcode.INVOKE_STATIC &&
