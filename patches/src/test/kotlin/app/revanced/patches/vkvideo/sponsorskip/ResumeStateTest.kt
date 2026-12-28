@@ -231,7 +231,7 @@ class ResumeStateTest {
         // fresh install (the state's video OBJECT can be a neighbour's preload).
         val agree = sect.indexOf("const-wide/16 v8, 0x7d0")
         assertTrue(agree > 0, "the length tolerance is gone")
-        assertTrue(sect.substring(agree).contains("if-gtz v5, :ok"), "an agreeing install is not adopted")
+        assertTrue(sect.substring(agree).contains("if-lez v5, :ok"), "an agreeing install is not adopted")
         assertTrue(sect.indexOf("SECT_AT:J") > agree, "the age gate runs before the agreement test")
     }
 
@@ -270,7 +270,7 @@ class ResumeStateTest {
         assertTrue(block.contains("$SKIP_STATE_CLASS->fbPos:J"), "the last fraction is not remembered")
         assertTrue(block.contains("$SKIP_STATE_CLASS->fbSame:I"), "the stall count is missing")
         assertTrue(block.contains("0x5"), "there is no refusal threshold")
-        assertTrue(block.contains(":fb_stale"), "a static fraction never falls back")
+        assertTrue(block.contains("if-ge v6, v10, :fb_stale"), "the threshold does not refuse at/above five")
         assertTrue(tick.contains("$SKIP_STATE_CLASS->fbSame:I") && tick.contains(":pos_real"),
             "a live report does not reset the stall count")
     }

@@ -1311,7 +1311,8 @@ private fun skipEngineSmali(): String = """
     .method public static objlog(Ljava/lang/Object;)V
         .registers 3
 
-        if-eqz p0, :have
+        # if-nez = a value is present: the hash path; null falls into the marker.
+        if-nez p0, :have
         const-string v0, "obj null"
         invoke-static {v0}, $SKIP_ENGINE_CLASS;->log(Ljava/lang/String;)V
         return-void
@@ -2147,9 +2148,9 @@ private fun skipEngineSmali(): String = """
         :cmp
         const-wide/16 v8, 0x7d0
         cmp-long v5, v6, v8
-        # if-gtz = the timeline and the object agree: the same video, so the install is
+        # if-lez = the timeline and the object agree: the same video, so the install is
         # adopted whatever its age (an install does not repeat while it plays).
-        if-gtz v5, :ok
+        if-lez v5, :ok
         # A contradiction is only trusted from a fresh install: an old one may belong to
         # a previous video.
         invoke-static {}, Landroid/os/SystemClock;->elapsedRealtime()J
@@ -2186,6 +2187,8 @@ private fun skipEngineSmali(): String = """
         .registers 16
 
         sget v0, $SKIP_ENGINE_CLASS->SECT_UNIT:I
+        const-string v3, "sc u"
+        invoke-static {v3, v0}, $SKIP_ENGINE_CLASS;->logInt(Ljava/lang/String;I)V
         # if-nez = a unit is already known.
         if-nez v0, :return
         if-eqz p0, :return
@@ -2194,21 +2197,27 @@ private fun skipEngineSmali(): String = """
         invoke-interface {p0}, Lcom/vk/dto/common/VideoFile;->getDuration()I
         move-result v1
         if-lez v1, :return
+        # VideoFile duration is seconds, every engine length is ms (the object path in
+        # segmentsFor multiplies it the same way): anchor in ms.
+        const/16 v3, 0x3e8
+        mul-int/2addr v1, v3
+        const-string v3, "sc d"
+        invoke-static {v3, v1}, $SKIP_ENGINE_CLASS;->logInt(Ljava/lang/String;I)V
         # v1 = duration ms, v0 = installed length, both compared with the 2 s tolerance.
         sub-int v2, v1, v0
         invoke-static {v2}, Ljava/lang/Math;->abs(I)I
         move-result v2
         const/16 v3, 0x7d0
-        # if-gt = the install already is ms.
-        if-gt v2, v3, :ms
+        # if-le = within tolerance: the install already is ms.
+        if-le v2, v3, :ms
         const/16 v3, 0x3e8
         mul-int/2addr v0, v3
         sub-int v2, v1, v0
         invoke-static {v2}, Ljava/lang/Math;->abs(I)I
         move-result v2
         const/16 v3, 0x7d0
-        # if-gt = a x1000 makes it the duration: the install is in seconds.
-        if-gt v2, v3, :secs
+        # if-le = a x1000 matches: the install is in seconds.
+        if-le v2, v3, :secs
         # Neither anchor matches (a neighbour's duration contested the install): a
         # chaptered video shorter than 100 s in ms is implausible, so a small raw
         # length is seconds and anything above is ms.
@@ -2219,11 +2228,18 @@ private fun skipEngineSmali(): String = """
         goto :secs
 
         :ms
+        const-string v3, "sc ms"
+        invoke-static {v3}, $SKIP_ENGINE_CLASS;->log(Ljava/lang/String;)V
         const/4 v0, 0x1
         sput v0, $SKIP_ENGINE_CLASS->SECT_UNIT:I
+        # The install was classified before the unit was known: redo it in ms (the
+        # positional intro rule compares against a millisecond 90 s limit).
+        invoke-static {}, $SKIP_ENGINE_CLASS;->sectClassify()V
         return-void
 
         :secs
+        const-string v3, "sc secs"
+        invoke-static {v3}, $SKIP_ENGINE_CLASS;->log(Ljava/lang/String;)V
         const/4 v0, 0x2
         sput v0, $SKIP_ENGINE_CLASS->SECT_UNIT:I
         sget v0, $SKIP_ENGINE_CLASS->SECT_MAX:I
@@ -2259,6 +2275,40 @@ private fun skipEngineSmali(): String = """
 
         :done
         sput-object v3, $SKIP_ENGINE_CLASS->SECT_SEGS:$SEGMENT_ARRAY
+        # The install was classified in seconds: redo it on the scaled copy.
+        invoke-static {}, $SKIP_ENGINE_CLASS;->sectClassify()V
+
+        :return
+        return-void
+    .end method
+
+    # Classifies every boundary of the current install in ms. Runs once per install after
+    # the unit is known: `onSections` classifies before that and the positional intro rule
+    # (an unrecognised first chapter of at least 90 s is not sponsor) compares ms.
+    .method private static sectClassify()V
+        .registers 12
+
+        sget-object v0, $SKIP_ENGINE_CLASS->SECT_SEGS:$SEGMENT_ARRAY
+        if-eqz v0, :return
+        array-length v1, v0
+        const/4 v2, 0x0
+
+        :loop
+        if-ge v2, v1, :return
+        aget-object v3, v0, v2
+        if-eqz v3, :next
+        sget-wide v4, $RULES_CLASS->OWNER_ID:J
+        iget-object v6, v3, $SEGMENT_CLASS->name:Ljava/lang/String;
+        move v7, v2
+        iget-wide v8, v3, $SEGMENT_CLASS->startMs:J
+        iget-wide v10, v3, $SEGMENT_CLASS->endMs:J
+        invoke-static/range {v4 .. v11}, $RULES_CLASS;->classify(JLjava/lang/String;IJJ)I
+        move-result v4
+        iput v4, v3, $SEGMENT_CLASS->category:I
+
+        :next
+        add-int/lit8 v2, v2, 0x1
+        goto :loop
 
         :return
         return-void
@@ -2606,10 +2656,17 @@ private fun skipEngineSmali(): String = """
         # An incumbent with nothing to draw must never hold the frame against a
         # challenger that has segments: a resume leaves the broken (segment-less) state
         # ACTIVE while the rebuilt player state has the list (#120 resume).
+        # A POPULATED incumbent keeps the grace path; an empty (or null) one falls to the
+        # challenger check below. if-nez = the list exists, so its length decides.
         iget-object v3, v1, $SKIP_STATE_CLASS->segments:$SEGMENT_ARRAY
-        if-eqz v3, :grace
+        if-nez v3, :inc_full
+        goto :inc_none
+
+        :inc_full
         array-length v3, v3
-        if-eqz v3, :grace
+        if-nez v3, :grace
+
+        :inc_none
         iget-object v3, v14, $SKIP_STATE_CLASS->segments:$SEGMENT_ARRAY
         if-eqz v3, :lost
         array-length v3, v3
@@ -2963,7 +3020,8 @@ private fun skipEngineSmali(): String = """
         add-int/lit8 v6, v6, 0x1
         iput v6, v14, $SKIP_STATE_CLASS->fbSame:I
         const/4 v10, 0x5
-        if-lt v6, v10, :fb_stale
+        # if-ge = at or past the threshold: refused.
+        if-ge v6, v10, :fb_stale
 
         :fb_okay
         iput-wide v3, v14, $SKIP_STATE_CLASS->fbPos:J
